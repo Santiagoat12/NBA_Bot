@@ -1,0 +1,16 @@
+const assert=require('node:assert/strict');
+const {dayKey,matches}=require('../api/static/pick_schedule.js');
+const now=Date.parse('2026-12-03T04:49:00Z');
+assert.equal(dayKey(now),'2026-12-02');
+assert.equal(dayKey('2026-12-03T05:00:00Z'),'2026-12-03');
+const future={start_time:'2026-12-05T02:30:00Z'};
+assert.equal(matches(future,'today',now),false);
+assert.equal(matches(future,'2026-12-04',now),true);
+assert.equal(matches(future,'all',now),true);
+assert.equal(matches({start_time:'2026-12-03T04:48:00Z'},'all',now),false);
+assert.equal(matches({start_time:'2026-12-03T04:49:00Z'},'all',now),false);
+assert.equal(matches({start_time:'bad'},'all',now),false);
+assert.equal(matches({...future,is_live:true},'all',now),false);
+assert.equal(matches({...future,game_state:'post'},'all',now),false);
+assert.equal(matches({start_time:'2026-12-03T04:50:00Z'},'today',now),true);
+console.log('11 schedule assertions passed');

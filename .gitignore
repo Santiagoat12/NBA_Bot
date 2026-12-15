@@ -1,0 +1,26 @@
+.env
+data/
+venv/
+.venv/
+__pycache__/
+*.pyc
+*.sqlite
+*.db
+logs/
+.pytest_cache/
+test_tmp/
+pytest_tmp/
+.coverage
+htmlcov/
+
+# Private configuration and generated artifacts
+.env.*
+!.env.example
+*.sqlite3
+*.sqlite-*
+*.db-*
+*.log
+*.pem
+*.key
+.test_tmp/
+node_modules/

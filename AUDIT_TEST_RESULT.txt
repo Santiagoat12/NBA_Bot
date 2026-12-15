@@ -1,0 +1,6 @@
+Snapshot v4.2.4 for audit — 2026-12-03
+Command: python -m pytest
+287 passed, 1 warning in 31.39s
+Executed from the source-only repository without .env or private database, using the existing WSL Python 3.12 virtual environment. A fresh dependency installation was not tested.
+Warning: Starlette TestClient/httpx deprecation.
+Final browser verification and prospective model evaluation remain pending.

@@ -1,0 +1,11 @@
+
+.ledger-backdrop[hidden]{display:none!important}.ledger-backdrop{position:fixed;inset:0;z-index:110;background:#03070dcc;backdrop-filter:blur(9px);display:flex;align-items:center;justify-content:center;padding:20px;overflow:auto}
+.ledger-modal{width:min(640px,100%);max-height:92vh;overflow:auto;background:linear-gradient(145deg,#142032,#0e1622);border:1px solid #344d6d;border-radius:18px;padding:25px;box-shadow:0 30px 100px #0009}.ledger-modal.compact{max-width:460px}
+.ledger-modal-head{display:flex;justify-content:space-between;align-items:flex-start;gap:15px}.ledger-modal h2{font-size:1.35rem;margin:7px 0 18px}
+.ledger-selection{font-size:1rem;color:#e2edf9;font-weight:650;line-height:1.6;margin:6px 0}.ledger-fields{display:grid;grid-template-columns:1fr 1fr;gap:15px;margin:22px 0}
+.ledger-modal label{display:flex;flex-direction:column;gap:8px;font-size:.77rem;color:#acbed5}.ledger-modal input:not([type=checkbox]),.ledger-modal select{width:100%;border:1px solid #334961;background:#0b1421;color:#f1f5fb;border-radius:8px;padding:11px;font-size:.9rem}
+.ledger-summary{background:#0b1421;border:1px solid #293d55;border-radius:11px;padding:15px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}.ledger-summary span{display:block;font-size:.67rem;color:#93abc5;margin-bottom:6px}.ledger-summary b{font-size:.95rem;font-variant-numeric:tabular-nums}
+.ledger-risk{color:#ffc577;font-size:.74rem;line-height:1.6;grid-column:1/-1;margin:2px 0}.ledger-ack{flex-direction:row!important;align-items:flex-start!important;margin:18px 0;line-height:1.6}.ledger-ack input{margin-top:5px;accent-color:#14b894}
+.ledger-modal-actions{display:flex;justify-content:flex-end;gap:10px;margin-top:20px}.ledger-error{font-size:.8rem;line-height:1.5;color:#ff9898}.bet-card-actions{display:flex;align-items:center;justify-content:space-between;border-top:1px solid #24374d;margin-top:14px;padding-top:11px;gap:10px}
+.bet-card-actions .btn{font-size:.74rem;padding:7px 12px}.btn:disabled{opacity:.45;cursor:not-allowed}
+@media(max-width:640px){.ledger-modal{padding:19px}.ledger-fields{grid-template-columns:1fr}.ledger-summary{gap:8px}.ledger-summary b{font-size:.8rem}}

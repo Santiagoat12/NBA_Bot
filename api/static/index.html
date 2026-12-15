@@ -1,0 +1,2165 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>NBA Quant · Prueba de 14 días</title>
+<style>
+  :root {
+    --bg: #070b11;
+    --sidebar: #090e16;
+    --surface: #0f1622;
+    --surface-2: #151f2f;
+    --surface-3: #1b283c;
+    --border: #1e2c42;
+    --border-strong: #2b3f5e;
+    --text: #edf2f9;
+    --text-soft: #b6c5d9;
+    --muted: #7688a3;
+    --accent: #10b981;
+    --accent-bright: #22c55e;
+    --accent-bg: rgba(16, 185, 129, 0.14);
+    --cyan: #38bdf8;
+    --cyan-bg: rgba(56, 189, 248, 0.13);
+    --amber: #f59e0b;
+    --amber-bg: rgba(245, 158, 11, 0.14);
+    --orange: #fb923c;
+    --orange-bg: rgba(251, 146, 60, 0.14);
+    --rose: #ef4444;
+    --rose-bg: rgba(239, 68, 68, 0.14);
+    --shadow: 0 14px 34px rgba(0, 0, 0, 0.45);
+    --radius: 12px;
+  }
+
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    font-size: 13.5px;
+    line-height: 1.45;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input, select { font: inherit; color: inherit; }
+  button { cursor: pointer; }
+  .mono { font-variant-numeric: tabular-nums; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; }
+  .muted { color: var(--muted); }
+  .soft { color: var(--text-soft); }
+  .small { font-size: 0.8rem; }
+  .xs { font-size: 0.72rem; }
+  .green { color: var(--accent-bright); }
+  .red { color: var(--rose); }
+  .amber { color: var(--amber); }
+  .cyan { color: var(--cyan); }
+
+  /* App Shell: Left Sidebar + Main Workspace */
+  .shell { display: grid; grid-template-columns: 232px minmax(0, 1fr); min-height: 100vh; }
+
+  .sidebar {
+    background: var(--sidebar);
+    border-right: 1px solid var(--border);
+    display: flex; flex-direction: column;
+    position: sticky; top: 0; height: 100vh; overflow-y: auto;
+    padding: 16px 12px;
+  }
+  .sb-brand {
+    display: flex; align-items: center; gap: 10px;
+    padding: 6px 8px 16px; border-bottom: 1px solid var(--border); margin-bottom: 12px;
+  }
+  .sb-logo {
+    width: 34px; height: 34px; border-radius: 10px; flex-shrink: 0;
+    background: linear-gradient(135deg, #10b981, #059669);
+    color: #03150e; font-weight: 900; font-size: 1.05rem;
+    display: grid; place-items: center; box-shadow: 0 4px 14px rgba(16, 185, 129, 0.35);
+  }
+  .sb-brand h1 { margin: 0; font-size: 0.96rem; font-weight: 800; letter-spacing: -0.01em; }
+  .sb-brand small { display: block; color: var(--accent-bright); font-size: 0.7rem; font-weight: 700; }
+
+  .sb-group-label {
+    font-size: 0.67rem; text-transform: uppercase; letter-spacing: 0.08em;
+    color: var(--muted); font-weight: 700; padding: 10px 10px 5px;
+  }
+  .sb-nav { display: flex; flex-direction: column; gap: 3px; }
+  .sb-item {
+    border: 1px solid transparent; background: transparent; color: var(--text-soft);
+    padding: 9px 11px; border-radius: 9px; font-weight: 600; font-size: 0.84rem;
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    text-align: left; transition: 0.14s ease;
+  }
+  .sb-item:hover { background: rgba(255, 255, 255, 0.04); color: #fff; }
+  .sb-item.active {
+    background: var(--accent-bg); color: #34d399;
+    border-color: rgba(16, 185, 129, 0.35);
+  }
+  .sb-item-left { display: flex; align-items: center; gap: 9px; min-width: 0; }
+  .sb-count {
+    font-size: 0.7rem; padding: 1px 7px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.06); color: var(--muted); font-weight: 700;
+  }
+  .sb-item.active .sb-count { background: rgba(16, 185, 129, 0.25); color: #6ee7b7; }
+
+  .sb-spacer { flex: 1; }
+  .sb-footer {
+    border-top: 1px solid var(--border); padding-top: 12px; margin-top: 12px;
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .btn-cta {
+    width: 100%; border: 0; border-radius: 10px; padding: 10px 12px;
+    background: linear-gradient(135deg, #22c55e, #10b981); color: #04160e;
+    font-weight: 800; font-size: 0.85rem; display: flex; align-items: center; justify-content: center; gap: 7px;
+    box-shadow: 0 6px 18px rgba(16, 185, 129, 0.28); transition: 0.15s ease;
+  }
+  .btn-cta:hover { filter: brightness(1.07); transform: translateY(-1px); }
+  .btn-cta:disabled { opacity: 0.5; transform: none; cursor: not-allowed; }
+  .sb-row-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+
+  .btn {
+    border: 1px solid var(--border); background: var(--surface); color: var(--text);
+    border-radius: 8px; padding: 7px 11px; font-size: 0.8rem; font-weight: 600;
+    display: inline-flex; align-items: center; justify-content: center; gap: 6px; transition: 0.14s ease; white-space: nowrap;
+  }
+  .btn:hover { border-color: var(--accent); background: var(--surface-2); }
+  .btn.primary { background: var(--accent); border-color: var(--accent-bright); color: #04160e; font-weight: 700; }
+  .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-bright); flex-shrink: 0; display: inline-block; }
+  .dot.bad { background: var(--rose); }
+  .dot.busy { background: var(--amber); animation: pulse 1.1s infinite; }
+  @keyframes pulse { 50% { opacity: 0.35; } }
+  .spinner {
+    width: 13px; height: 13px; border: 2px solid rgba(4, 22, 14, 0.3);
+    border-top-color: #04160e; border-radius: 50%; animation: spin 0.75s linear infinite;
+  }
+  @keyframes spin { to { transform: rotate(360deg); } }
+
+  /* Main Area */
+  .main { display: flex; flex-direction: column; min-width: 0; }
+  .refresh-track { height: 3px; width: 100%; background: transparent; overflow: hidden; }
+  .refresh-track > div { height: 100%; width: 0; background: linear-gradient(90deg, var(--accent-bright), var(--cyan)); transition: width 0.3s ease; }
+
+  .top-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 14px 24px; border-bottom: 1px solid var(--border); background: rgba(9, 14, 22, 0.75);
+  }
+  .top-left { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+  .p-badge {
+    width: 36px; height: 42px; border-radius: 9px;
+    background: linear-gradient(180deg, #22c55e, #10b981); color: #04160e;
+    font-weight: 900; font-size: 0.9rem; display: flex; flex-direction: column; align-items: center; justify-content: center; line-height: 1.05;
+  }
+  .top-title h2 { margin: 0; font-size: 1.05rem; font-weight: 800; }
+  .top-title small { color: var(--muted); font-size: 0.75rem; }
+  .sport-pills { display: flex; gap: 6px; align-items: center; }
+  .sport-pill {
+    padding: 5px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 700;
+    border: 1px solid var(--border); background: var(--surface); color: var(--muted);
+  }
+  .sport-pill.active { background: var(--accent-bright); border-color: var(--accent-bright); color: #04160e; }
+  .top-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .date-pill {
+    background: var(--accent-bright); color: #04160e; font-weight: 800; font-size: 0.78rem;
+    padding: 5px 12px; border-radius: 999px;
+  }
+  .status-chip {
+    display: inline-flex; align-items: center; gap: 7px; font-size: 0.77rem; color: var(--text-soft);
+    background: var(--surface); border: 1px solid var(--border); padding: 5px 11px; border-radius: 999px;
+  }
+
+  .workspace { padding: 18px 24px 32px; max-width: 1520px; width: 100%; margin: 0 auto; }
+  .alert-stack { display: flex; flex-direction: column; gap: 10px; margin-bottom: 16px; }
+  .alert-banner {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 11px 15px; border-radius: 10px; font-size: 0.85rem;
+    border: 1px solid rgba(245, 158, 11, 0.45); background: var(--amber-bg); color: #fde68a;
+  }
+  .alert-banner.danger { border-color: rgba(239, 68, 68, 0.5); background: var(--rose-bg); color: #fecaca; }
+
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  /* AppDeCracks-Style Filter Box */
+  .filter-panel {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 14px;
+    padding: 14px 16px; margin-bottom: 14px; box-shadow: var(--shadow);
+  }
+  .search-wrap { position: relative; margin-bottom: 12px; }
+  .search-wrap input {
+    width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 36px 10px 36px; font-size: 0.86rem; color: var(--text); outline: none;
+  }
+  .search-wrap input:focus { border-color: var(--accent); box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.18); }
+  .search-icon { position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: var(--muted); }
+  .search-kbd {
+    position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+    font-size: 0.72rem; color: var(--muted); border: 1px solid var(--border); border-radius: 5px; padding: 1px 6px;
+  }
+
+  .mkt-pills { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 12px; }
+  .mpill {
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--text-soft);
+    border-radius: 999px; padding: 5px 12px; font-size: 0.77rem; font-weight: 700; transition: 0.14s;
+  }
+  .mpill:hover { border-color: var(--accent); color: #fff; }
+  .mpill.active { background: var(--accent-bright); border-color: var(--accent-bright); color: #04160e; }
+
+  .filter-controls {
+    display: grid; grid-template-columns: auto auto auto minmax(200px, 1fr) 210px;
+    gap: 14px; align-items: end; flex-wrap: wrap;
+  }
+  .fc-group label.fc-label {
+    display: block; font-size: 0.66rem; text-transform: uppercase; letter-spacing: 0.07em;
+    color: var(--muted); font-weight: 700; margin-bottom: 5px;
+  }
+  .seg {
+    display: inline-flex; background: var(--bg); border: 1px solid var(--border);
+    border-radius: 8px; padding: 2px; gap: 2px;
+  }
+  .seg button {
+    border: 0; background: transparent; color: var(--muted); padding: 5px 10px;
+    border-radius: 6px; font-size: 0.77rem; font-weight: 700;
+  }
+  .seg button.active { background: var(--surface-3); color: #fff; }
+
+  .slider-wrap { display: flex; flex-direction: column; gap: 5px; }
+  .slider-head { display: flex; justify-content: space-between; font-size: 0.69rem; font-weight: 700; letter-spacing: 0.05em; }
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none; width: 100%; height: 6px; border-radius: 999px;
+    background: var(--surface-3); outline: none;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 15px; height: 15px; border-radius: 50%;
+    background: var(--accent-bright); border: 2px solid #04160e; cursor: pointer;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.65);
+  }
+  select {
+    background: var(--bg); border: 1px solid var(--border); color: var(--text);
+    border-radius: 8px; padding: 7px 10px; font-size: 0.8rem; outline: none; width: 100%;
+  }
+  select:focus { border-color: var(--accent); }
+
+  /* Meta Badges + Horizontal Match Strip */
+  .meta-strip { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 10px; }
+  .meta-pill {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 0.76rem; font-weight: 700;
+    padding: 4px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--border); color: var(--text-soft);
+  }
+  .match-strip {
+    display: flex; gap: 8px; overflow-x: auto; padding-bottom: 8px; margin-bottom: 14px;
+    scrollbar-width: thin;
+  }
+  .match-chip {
+    flex-shrink: 0; border: 1px solid var(--border); background: var(--surface);
+    border-radius: 10px; padding: 7px 12px; text-align: left; transition: 0.14s;
+  }
+  .match-chip:hover { border-color: var(--accent); background: var(--surface-2); }
+  .match-chip.active { background: var(--accent-bright); border-color: var(--accent-bright); color: #04160e; }
+  .match-chip .mc-teams { font-weight: 800; font-size: 0.78rem; display: block; }
+  .match-chip .mc-time { font-size: 0.68rem; color: var(--muted); display: block; margin-top: 1px; }
+  .match-chip.active .mc-time { color: rgba(4, 22, 14, 0.75); font-weight: 700; }
+
+  /* Insights Section Header & 3-Column Grid */
+  .sec-head {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    margin-bottom: 12px;
+  }
+  .sec-head h3 { margin: 0; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.09em; color: var(--text-soft); }
+  .insights-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 13px; }
+
+  .insight-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 13px;
+    padding: 14px 15px; cursor: pointer; transition: 0.16s ease; display: flex; flex-direction: column; gap: 10px;
+  }
+  .insight-card:hover { border-color: var(--accent); transform: translateY(-2px); background: #131c2b; }
+  .insight-card.has-tier-a { border-color: rgba(34, 197, 94, 0.55); box-shadow: 0 0 0 1px rgba(34, 197, 94, 0.2); }
+  .ic-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .ic-player-wrap { display: flex; align-items: center; gap: 10px; min-width: 0; }
+  .avatar {
+    width: 36px; height: 36px; border-radius: 50%; flex-shrink: 0;
+    background: linear-gradient(135deg, var(--surface-3), #0b1320);
+    border: 1px solid var(--border-strong); display: grid; place-items: center;
+    font-weight: 800; font-size: 0.78rem; color: var(--accent-bright);
+  }
+  .ic-name { font-weight: 800; font-size: 0.9rem; color: #fff; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .ic-meta { font-size: 0.73rem; color: var(--muted); }
+  .ic-headline { font-size: 0.85rem; color: #dce6f4; font-weight: 600; line-height: 1.38; min-height: 38px; }
+
+  .ic-line-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    background: rgba(7, 11, 17, 0.65); border: 1px solid var(--border); border-radius: 9px; padding: 7px 10px;
+  }
+  .ic-line-left { display: flex; align-items: center; gap: 7px; font-weight: 800; font-size: 0.84rem; }
+  .side-tag { font-size: 0.75rem; font-weight: 800; }
+  .side-tag.over { color: var(--accent-bright); }
+  .side-tag.under { color: var(--cyan); }
+  .odds-pill {
+    font-size: 0.78rem; font-weight: 800; padding: 2px 9px; border-radius: 999px;
+    border: 1px solid rgba(34, 197, 94, 0.55); background: rgba(16, 185, 129, 0.14); color: #6ee7b7;
+  }
+
+  /* 15-Segment Game-by-Game Hit Bar (AppDeCracks signature) */
+  .hit-segs { display: flex; gap: 3px; align-items: center; height: 7px; }
+  .hseg { flex: 1; height: 100%; border-radius: 999px; background: var(--surface-3); }
+  .hseg.hit { background: var(--accent-bright); }
+  .hseg.miss { background: var(--rose); }
+  .hseg.push { background: var(--amber); }
+
+  .ic-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 0.75rem; flex-wrap: wrap; }
+  .ic-quant-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+    padding-top: 8px; border-top: 1px solid rgba(30, 44, 66, 0.8); font-size: 0.73rem;
+  }
+
+  /* Quant KPIs & Tier Picks */
+  .kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .kpi-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+  .kpi-label { font-size: 0.69rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 700; display: block; }
+  .kpi-val { font-size: 1.32rem; font-weight: 800; margin-top: 3px; display: block; }
+  .kpi-sub { font-size: 0.73rem; color: var(--muted); margin-top: 2px; display: block; }
+
+  .tiers-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px; align-items: start; }
+  .tier-col { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; padding: 12px; display: flex; flex-direction: column; gap: 10px; }
+  .tier-head { display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  .tier-head h3 { margin: 0; font-size: 0.88rem; }
+  .tier-a h3 { color: var(--accent-bright); }
+  .tier-b h3 { color: var(--amber); }
+  .tier-c h3 { color: var(--orange); }
+
+  .pick-card {
+    background: var(--surface-2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 12px; cursor: pointer; transition: 0.15s ease;
+  }
+  .pick-card:hover { border-color: var(--accent); transform: translateY(-1px); }
+  .pick-card.is-bettable { border-left: 3px solid var(--accent-bright); }
+  .pick-card.is-review { border-left: 3px solid var(--amber); }
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px;
+    font-size: 0.7rem; font-weight: 800; border: 1px solid var(--border); background: var(--surface-3); color: var(--text-soft); white-space: nowrap;
+  }
+  .pill.a { color: #6ee7b7; background: var(--accent-bg); border-color: rgba(34, 197, 94, 0.45); }
+  .pill.b { color: #fcd34d; background: var(--amber-bg); border-color: rgba(245, 158, 11, 0.45); }
+  .pill.c { color: #fdba74; background: var(--orange-bg); border-color: rgba(251, 146, 60, 0.45); }
+  .pill.blocked { color: #fca5a5; background: var(--rose-bg); border-color: rgba(239, 68, 68, 0.45); }
+  .pill.cyan { color: #7dd3fc; background: var(--cyan-bg); border-color: rgba(56, 189, 248, 0.45); }
+
+  .pm-grid {
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px;
+    margin-top: 9px; padding: 7px 8px; border-radius: 8px; background: rgba(7, 11, 17, 0.65); border: 1px solid var(--border);
+  }
+  .pm-k { font-size: 0.64rem; text-transform: uppercase; color: var(--muted); display: block; }
+  .pm-v { font-size: 0.84rem; font-weight: 800; }
+
+  .prob-bar-bg { position: relative; height: 7px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; margin-top: 4px; }
+  .prob-bar-mkt { position: absolute; inset: 0 auto 0 0; background: rgba(118, 136, 163, 0.45); }
+  .prob-bar-est { position: absolute; inset: 0 auto 0 0; background: linear-gradient(90deg, var(--cyan), var(--accent-bright)); }
+  .prob-bar-mark { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; }
+
+  .ci-track { position: relative; height: 8px; background: var(--bg); border-radius: 999px; border: 1px solid var(--border); margin-top: 4px; }
+  .ci-zero { position: absolute; top: -2px; bottom: -2px; width: 1.5px; background: rgba(255, 255, 255, 0.5); }
+  .ci-range { position: absolute; top: 1px; bottom: 1px; border-radius: 999px; background: rgba(56, 189, 248, 0.45); }
+  .ci-dot { position: absolute; top: 1px; width: 5px; height: 5px; border-radius: 50%; transform: translateX(-50%); }
+
+  /* Cards, Tables, Funnel & Validation */
+  .card { background: var(--surface); border: 1px solid var(--border); border-radius: 13px; overflow: hidden; margin-bottom: 16px; }
+  .card-head { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; padding: 13px 16px; border-bottom: 1px solid var(--border); }
+  .card-head h2 { margin: 0; font-size: 0.95rem; font-weight: 800; }
+  .card-body { padding: 15px 16px; }
+  .card-body.tight { padding: 0; }
+  .table-wrap { max-height: 620px; overflow: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 980px; }
+  th, td { padding: 9px 10px; border-bottom: 1px solid rgba(30, 44, 66, 0.75); text-align: left; }
+  th { position: sticky; top: 0; z-index: 2; background: #0a1019; color: var(--muted); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.05em; cursor: pointer; white-space: nowrap; }
+  tbody tr { cursor: pointer; }
+  tbody tr:hover { background: rgba(16, 185, 129, 0.06); }
+  td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .star { background: none; border: 0; font-size: 1rem; color: #475569; }
+  .star.on { color: var(--amber); }
+  .pager { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 16px; border-top: 1px solid var(--border); font-size: 0.78rem; color: var(--muted); flex-wrap: wrap; }
+  .pager button { background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px; padding: 4px 9px; }
+  .pager button.active { border-color: var(--accent); color: var(--accent-bright); }
+  .pager button:disabled { opacity: 0.35; }
+
+  .two-col { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 0.85fr); gap: 16px; }
+  .three-col { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+  .stage-row { margin-bottom: 10px; }
+  .stage-head { display: flex; justify-content: space-between; font-size: 0.8rem; margin-bottom: 4px; }
+  .bar-bg { height: 8px; border-radius: 999px; background: var(--bg); border: 1px solid var(--border); overflow: hidden; }
+  .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, var(--accent), var(--accent-bright)); }
+  .bar-fill.warn { background: var(--amber); }
+  .bar-fill.bad { background: var(--rose); }
+  .kv { display: grid; grid-template-columns: 1fr auto; gap: 6px 12px; font-size: 0.81rem; }
+  .kv .k { color: var(--muted); }
+  .reason-item { display: flex; justify-content: space-between; padding: 6px 10px; border-radius: 8px; background: var(--surface-2); margin-bottom: 6px; font-size: 0.8rem; }
+
+  /* Slide-over Inspector Drawer */
+  .drawer-backdrop { position: fixed; inset: 0; background: rgba(3, 6, 12, 0.65); backdrop-filter: blur(3px); z-index: 45; opacity: 0; pointer-events: none; transition: 0.2s; }
+  .drawer-backdrop.open { opacity: 1; pointer-events: auto; }
+  .drawer {
+    position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 96vw); z-index: 50;
+    background: var(--surface); border-left: 1px solid var(--border-strong); box-shadow: -20px 0 50px rgba(0, 0, 0, 0.6);
+    display: flex; flex-direction: column; transform: translateX(102%); transition: transform 0.22s ease;
+  }
+  .drawer.open { transform: translateX(0); }
+  .drawer-head { display: flex; justify-content: space-between; align-items: flex-start; padding: 15px 18px; border-bottom: 1px solid var(--border); background: var(--sidebar); }
+  .drawer-head h2 { margin: 0; font-size: 1.05rem; }
+  .drawer-body { overflow: auto; padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
+  .dsec { background: var(--bg); border: 1px solid var(--border); border-radius: 10px; padding: 12px 14px; }
+  .dsec h3 { margin: 0 0 9px; font-size: 0.72rem; text-transform: uppercase; letter-spacing: 0.07em; color: var(--accent-bright); }
+  .mini-table { width: 100%; min-width: 0; font-size: 0.78rem; }
+  .mini-table th, .mini-table td { padding: 5px 6px; }
+  .svg-box { width: 100%; display: block; border-radius: 8px; background: #060a10; border: 1px solid var(--border); }
+  .wf-row { display: grid; grid-template-columns: 118px 1fr 56px; align-items: center; gap: 8px; font-size: 0.77rem; margin-bottom: 6px; }
+  .wf-bar { height: 7px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+  .wf-fill { height: 100%; border-radius: 999px; }
+
+  /* Modal & Toast */
+  .modal-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(3, 6, 12, 0.75); backdrop-filter: blur(4px); display: none; place-items: center; padding: 16px; }
+  .modal-backdrop.open { display: grid; }
+  .modal { width: min(430px, 100%); background: var(--surface); border: 1px solid var(--border-strong); border-radius: 14px; padding: 18px; box-shadow: var(--shadow); }
+  .modal h3 { margin: 0 0 8px; font-size: 1rem; }
+  .modal input { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 9px 11px; }
+  .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+  .empty { padding: 30px 16px; text-align: center; color: var(--muted); font-size: 0.84rem; }
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; z-index: 70; max-width: 420px;
+    background: var(--surface-2); border: 1px solid var(--border-strong); border-left: 3px solid var(--accent-bright);
+    border-radius: 10px; padding: 11px 14px; box-shadow: var(--shadow);
+    opacity: 0; transform: translateY(10px); pointer-events: none; transition: 0.2s;
+  }
+  .toast.show { opacity: 1; transform: translateY(0); }
+  .toast.error { border-left-color: var(--rose); }
+
+
+
+
+  /* v4.1 Real NBA Player Headshots + Splits + Bankroll Simulator */
+  .avatar-box {
+    position: relative; width: 38px; height: 38px; border-radius: 50%; flex-shrink: 0;
+    background: radial-gradient(circle at 50% 35%, #1d2d45, #0a1019);
+    border: 1.5px solid var(--border-strong); overflow: hidden;
+    display: grid; place-items: center; font-weight: 800; font-size: 0.76rem; color: var(--accent-bright);
+  }
+  .avatar-box.sm { width: 28px; height: 28px; font-size: 0.66rem; }
+  .avatar-box.lg { width: 46px; height: 46px; font-size: 0.9rem; border-color: rgba(34, 197, 94, 0.55); }
+  .avatar-box img {
+    width: 100%; height: 100%; object-fit: cover; object-position: center top;
+    display: block; position: relative; z-index: 2;
+  }
+  .avatar-box .av-fallback { position: absolute; inset: 0; display: grid; place-items: center; z-index: 1; }
+  .splits-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+    margin-top: 6px; padding: 4px 8px; border-radius: 7px;
+    background: rgba(16, 185, 129, 0.06); border: 1px solid rgba(16, 185, 129, 0.18);
+    font-size: 0.71rem; color: var(--text-soft);
+  }
+  .sim-box {
+    display: inline-flex; align-items: center; gap: 6px;
+    background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+    padding: 4px 9px; font-size: 0.76rem; color: var(--text-soft);
+  }
+  .sim-box input {
+    width: 96px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+    padding: 3px 7px; font-size: 0.76rem; color: var(--accent-bright); font-weight: 700; outline: none;
+  }
+  .sim-box input:focus { border-color: var(--accent); }
+
+  /* v4.0 Alpha Score, Units & Backtest */
+  .alpha-badge {
+    display: inline-flex; align-items: center; gap: 5px;
+    padding: 3px 9px; border-radius: 999px; font-size: 0.72rem; font-weight: 800;
+    border: 1px solid rgba(34, 197, 94, 0.5); background: rgba(16, 185, 129, 0.16); color: #6ee7b7;
+  }
+  .alpha-badge.mid { border-color: rgba(56, 189, 248, 0.5); background: rgba(56, 189, 248, 0.14); color: #7dd3fc; }
+  .alpha-badge.low { border-color: rgba(245, 158, 11, 0.45); background: rgba(245, 158, 11, 0.13); color: #fcd34d; }
+  .decomp-strip {
+    display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap;
+    margin-top: 7px; padding: 5px 8px; border-radius: 7px;
+    background: rgba(56, 189, 248, 0.06); border: 1px solid rgba(56, 189, 248, 0.2);
+    font-size: 0.72rem; color: var(--text-soft);
+  }
+  .bt-kpi-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-bottom: 14px; }
+  @media (max-width: 900px) { .bt-kpi-row { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+  /* Slate Chronological View */
+  .day-section { margin-bottom: 20px; }
+  .day-header {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px;
+    padding: 8px 14px; border-radius: 10px; background: var(--surface-2);
+    border: 1px solid var(--border-strong); margin-bottom: 12px;
+  }
+  .day-header h3 { margin: 0; font-size: 0.86rem; font-weight: 800; color: #fff; letter-spacing: 0.02em; }
+  .slate-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
+  .game-card {
+    background: var(--surface); border: 1px solid var(--border); border-radius: 13px;
+    padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .game-card.has-a { border-color: rgba(34, 197, 94, 0.55); }
+  .gc-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; flex-wrap: wrap; }
+  .gc-time {
+    display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+    background: var(--accent-bg); border: 1px solid rgba(34, 197, 94, 0.4); color: #6ee7b7;
+    font-size: 0.74rem; font-weight: 800;
+  }
+  .gc-match { font-size: 0.98rem; font-weight: 800; color: #fff; margin-top: 4px; }
+  .gc-sub { font-size: 0.75rem; color: var(--muted); display: flex; gap: 8px; flex-wrap: wrap; margin-top: 3px; }
+  .gc-picks-list { display: flex; flex-direction: column; gap: 6px; border-top: 1px solid var(--border); padding-top: 9px; }
+  .gc-pick-row {
+    display: flex; justify-content: space-between; align-items: center; gap: 8px;
+    padding: 7px 10px; border-radius: 8px; background: var(--bg); border: 1px solid var(--border);
+    cursor: pointer; transition: 0.14s;
+  }
+  .gc-pick-row:hover { border-color: var(--accent); background: var(--surface-2); }
+  .pill.paper { color: #7dd3fc; background: var(--cyan-bg); border-color: rgba(56, 189, 248, 0.5); }
+  .pill.conf { color: #fef08a; background: rgba(234, 179, 8, 0.16); border-color: rgba(234, 179, 8, 0.5); }
+  .pick-card.is-paper { border-left: 3px solid var(--cyan); }
+  @media (max-width: 1120px) { .slate-grid { grid-template-columns: 1fr; } }
+
+  @media (max-width: 1260px) {
+    .insights-grid, .tiers-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .filter-controls { grid-template-columns: 1fr 1fr; }
+    .two-col, .three-col { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 900px) {
+    .shell { grid-template-columns: 1fr; }
+    .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
+    .insights-grid, .tiers-grid { grid-template-columns: 1fr; }
+    .filter-controls { grid-template-columns: 1fr; }
+    .workspace { padding: 12px; }
+  }
+</style>
+<link rel="stylesheet" href="/static/research.css?v=4.2.4-r3">
+<link rel="stylesheet" href="/static/betting.css?v=4.2.4-r3">
+<link rel="stylesheet" href="/static/rotation.css?v=4.2.4">
+<link rel="stylesheet" href="/static/trial.css?v=4.3.0">
+</head>
+<body>
+
+<div class="shell">
+  <!-- LEFT SIDEBAR -->
+  <aside class="sidebar">
+    <div class="sb-brand">
+      <div class="sb-logo">🏀</div>
+      <div>
+        <h1>NBA Quant Bot</h1>
+        <small>v4.3.0 · PRUEBA EXPERIMENTAL</small>
+      </div>
+    </div>
+
+    <div class="sb-group-label">Investigación &amp; Modelo</div>
+    <nav class="sb-nav">
+      <button class="sb-item active" data-tab="slate" onclick="switchTab('slate')">
+        <span class="sb-item-left"><span>🗓️</span><span>Jornada (Horario)</span></span>
+        <span class="sb-count mono" id="badge-slate">0</span>
+      </button>
+      <button class="sb-item" data-tab="insights" onclick="switchTab('insights')">
+        <span class="sb-item-left"><span>📈</span><span>Análisis &amp; Insights</span></span>
+        <span class="sb-count mono" id="badge-insights">0</span>
+      </button>
+      <button class="sb-item" data-tab="picks" onclick="switchTab('picks')">
+        <span class="sb-item-left"><span>💎</span><span>Picks del modelo</span></span>
+        <span class="sb-count mono" id="badge-picks">0</span>
+      </button>
+      <button class="sb-item" data-tab="lines" onclick="switchTab('lines')">
+        <span class="sb-item-left"><span>📋</span><span>Explorador líneas</span></span>
+        <span class="sb-count mono" id="badge-lines">0</span>
+      </button>
+    </nav>
+
+    <div class="sb-group-label">Auditoría &amp; Riesgo</div>
+    <nav class="sb-nav">
+      <button class="sb-item" data-tab="funnel" onclick="switchTab('funnel')">
+        <span class="sb-item-left"><span>🔬</span><span>Embudo &amp; Backtest</span></span>
+      </button>
+      <button class="sb-item" data-tab="validation" onclick="switchTab('validation')">
+        <span class="sb-item-left"><span>🏦</span><span>Validación &amp; Bank</span></span>
+      </button>
+    </nav>
+
+    <div class="sb-spacer"></div>
+
+    <div class="sb-footer">
+      <button class="btn-cta" id="refresh-btn" onclick="triggerRefresh(false)">
+        <span id="refresh-icon">↻</span><span id="refresh-label">Actualizar líneas</span>
+      </button>
+      <div class="sb-row-btns">
+        <button class="btn" id="refresh-stats-btn" onclick="triggerRefresh(true)" title="Recargar también nba_api">📊 +Stats</button>
+        <button class="btn" onclick="openTokenModal()"><span class="dot bad" id="token-dot"></span>Token</button>
+      </div>
+      <div class="xs muted mono" id="sb-status" style="text-align:center; padding-top:2px;">Conectando…</div>
+    </div>
+  </aside>
+
+  <!-- MAIN CONTENT -->
+  <div class="main">
+    <div class="refresh-track"><div id="refresh-bar"></div></div>
+
+    <header class="top-strip">
+      <div class="top-left">
+        <div class="p-badge"><span>P</span><span style="font-size:0.55rem; opacity:0.8;">NBA</span></div>
+        <div class="top-title">
+          <h2 id="view-title">Props · Player Prop Research</h2>
+          <small id="view-sub">Tendencias L15 + Wilson LB + Motor Cuantitativo (Power Devig · Bootstrap Over/Under)</small>
+        </div>
+        <div class="sport-pills">
+          <span class="sport-pill active">NBA</span>
+          <span class="sport-pill">BetPlay · Rushbet · Stake · Betano</span>
+        </div>
+      </div>
+      <div class="top-right">
+        <span class="date-pill mono" id="today-pill">Hoy</span>
+        <span class="status-chip" id="api-pill"><span class="dot busy"></span>Cargando…</span>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <div class="alert-stack" id="global-alerts"></div>
+
+      <!-- TAB 1: ANÁLISIS & INSIGHTS (Replica AppDeCracks + Capa Quant) -->
+      <!-- TAB 0: JORNADA COMPLETA POR HORARIO -->
+      <section class="tab-panel active" id="tab-slate">
+        <div class="kpi-grid" id="slate-kpis"></div>
+        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center; margin-bottom:14px;">
+          <div class="seg" id="slate-filter-seg">
+            <button class="active" data-v="all" onclick="setSlateFilter('all')">Todos los partidos</button>
+            <button data-v="with_picks" onclick="setSlateFilter('with_picks')">Solo con Picks EV+</button>
+            <button data-v="with_props" onclick="setSlateFilter('with_props')">Con Player Props</button>
+          </div>
+          <input type="search" id="slate-q" placeholder="Buscar equipo o jugador en la jornada…" oninput="setSlateSearch(this.value)" style="background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:7px 12px; min-width:240px; flex:1; max-width:360px;">
+          <span class="xs muted mono" id="slate-meta" style="margin-left:auto;"></span>
+        </div>
+        <div id="slate-body"><div class="card"><div class="card-body empty">Cargando jornada completa ordenada por horario…</div></div></div>
+      </section>
+
+      <section class="tab-panel" id="tab-insights">
+        <div class="filter-panel">
+          <div class="search-wrap">
+            <span class="search-icon">🔍</span>
+            <input type="search" id="ins-q" placeholder="Buscar jugador, equipo o mercado..." oninput="setInsFilter('q', this.value)">
+            <span class="search-kbd mono">/</span>
+          </div>
+
+          <div class="mkt-pills" id="ins-market-pills"></div>
+
+          <div class="filter-controls">
+            <div class="fc-group">
+              <label class="fc-label">Lado</label>
+              <div class="seg" id="ins-side-seg">
+                <button class="active" data-v="" onclick="setInsFilter('side', '')">Ambos</button>
+                <button data-v="over" onclick="setInsFilter('side', 'over')">Más</button>
+                <button data-v="under" onclick="setInsFilter('side', 'under')">Menos</button>
+              </div>
+            </div>
+
+            <div class="fc-group">
+              <label class="fc-label">Sede del partido</label>
+              <div class="seg" id="ins-venue-seg">
+                <button class="active" data-v="" onclick="setInsFilter('venue', '')">Todos</button>
+                <button data-v="home" onclick="setInsFilter('venue', 'home')">Casa</button>
+                <button data-v="away" onclick="setInsFilter('venue', 'away')">Visita</button>
+              </div>
+            </div>
+
+            <div class="fc-group">
+              <label class="fc-label">Filtro Quant</label>
+              <div class="seg" id="ins-quant-seg">
+                <button class="active" data-v="all" onclick="setInsFilter('quant', 'all')">Todas</button>
+                <button data-v="picks" onclick="setInsFilter('quant', 'picks')">Con EV+</button>
+                <button data-v="bettable" onclick="setInsFilter('quant', 'bettable')">Apostables</button>
+              </div>
+            </div>
+
+            <div class="slider-wrap">
+              <div class="slider-head">
+                <span class="muted">HIT RATE MÍN: <b class="green mono" id="ins-hr-val">60%</b></span>
+                <span class="muted xs">L15 empírico</span>
+              </div>
+              <input type="range" id="ins-hr-slider" min="50" max="95" step="5" value="60" oninput="setInsFilter('minHr', Number(this.value))">
+            </div>
+
+            <div class="fc-group">
+              <label class="fc-label">Ordenar</label>
+              <select id="ins-sort" onchange="setInsFilter('sort', this.value)">
+                <option value="quant_wilson">Mejor EV* + Wilson LB</option>
+                <option value="wilson">Tendencia más fuerte (Wilson LB)</option>
+                <option value="hit_rate">Mayor Hit Rate L15</option>
+                <option value="gap">Mayor brecha Hit% vs Cuota</option>
+                <option value="streak">Mayor racha activa</option>
+              </select>
+            </div>
+          </div>
+        </div>
+
+        <div class="meta-strip" id="ins-meta-strip"></div>
+        <div class="match-strip" id="ins-match-strip"></div>
+
+        <div class="sec-head">
+          <h3>INSIGHTS</h3>
+          <span class="xs muted" id="ins-sub-note">Solo tendencias que cumplen el hit rate mínimo · Con badge Quant cuando el motor aprueba EV+</span>
+        </div>
+
+        <div class="insights-grid" id="insights-grid"><div class="empty">Cargando tendencias…</div></div>
+      </section>
+
+      <!-- TAB 2: PICKS DEL MODELO (Tier A / B / C Cuantitativo) -->
+      <section class="tab-panel" id="tab-picks">
+        <div class="kpi-grid" id="kpi-strip"></div>
+
+        <div style="display:flex; gap:10px; align-items:center; flex-wrap:wrap; margin-bottom:14px;">
+          <div class="seg" id="pick-mode-seg">
+            <button data-v="all" onclick="setPickMode('all')">Todos</button>
+            <button class="active" data-v="alpha" onclick="setPickMode('alpha')">💎 Alpha Válidos (EV≥SE)</button>
+            <button data-v="bettable" onclick="setPickMode('bettable')">Ejecutables ($≥500)</button>
+            <button data-v="review" onclick="setPickMode('review')">Revisión (Ruido)</button>
+          </div>
+          <div class="seg" id="pick-group-seg">
+            <button class="active" data-v="tier" onclick="setPickGroup('tier')">Por Tier (A/B/C)</button>
+            <button data-v="schedule" onclick="setPickGroup('schedule')">Por Partido y Horario</button>
+          </div>
+          <select id="pick-day" aria-label="Fecha de los picks" onchange="state.pickDay=this.value;renderPicks()" style="width:auto"><option value="today">Hoy · Colombia</option></select>
+          <input type="search" id="pick-q" placeholder="Filtrar picks por jugador, partido o mercado…" oninput="setPickSearch(this.value)" style="background:var(--surface); border:1px solid var(--border); border-radius:8px; padding:7px 12px; min-width:190px; flex:1; max-width:270px;">
+          <label class="sim-box" title="Simulador opcional de bankroll para convertir Unidades (u) a COP sin afectar ningún Tier">
+            <span>💰 Sim. COP:</span>
+            <input type="number" id="sim-bankroll" min="0" step="10000" placeholder="Solo u" oninput="setSimBankroll(this.value)">
+          </label>
+          <span class="xs muted mono" id="picks-meta-line" style="margin-left:auto;"></span>
+        </div>
+
+        <div id="tiers-grid"></div>
+
+        <div class="card" id="parlays-card" style="margin-top:16px; display:none;">
+          <div class="card-head">
+            <div><h2>Combinadas en evaluación (Solo Tier A apostables · Cuota ≤ 2.50)</h2><div class="xs muted">Distinto partido y jugador · penalización de correlación 0.85</div></div>
+            <span class="pill a" id="parlays-count">0</span>
+          </div>
+          <div class="card-body"><div class="three-col" id="parlays-body"></div></div>
+        </div>
+      </section>
+
+      <!-- TAB 3: EXPLORADOR DE LÍNEAS -->
+      <section class="tab-panel" id="tab-lines">
+        <div class="card">
+          <div class="card-head">
+            <div><h2>Explorador Completo de Líneas</h2><div class="xs muted" id="rows-sub">Consenso Power sin margen</div></div>
+            <button class="btn" onclick="exportCsv()">⬇ Exportar CSV</button>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; padding:12px 16px; border-bottom:1px solid var(--border); align-items:center;">
+            <input type="search" id="q" placeholder="Buscar jugador, partido o mercado…" oninput="setFilter('q', this.value)" style="background:var(--bg); border:1px solid var(--border); border-radius:8px; padding:7px 11px; flex:1 1 220px;">
+            <select id="f-market" onchange="setFilter('market', this.value)" style="width:auto;"><option value="">Mercado: todos</option></select>
+            <select id="f-book" onchange="setFilter('book', this.value)" style="width:auto;"><option value="">Casa: todas</option></select>
+            <select id="f-match" onchange="setFilter('match', this.value)" style="width:auto;"><option value="">Partido: todos</option></select>
+            <label class="xs soft" style="display:inline-flex; align-items:center; gap:5px;"><input type="checkbox" id="f-picked" onchange="setFilter('picked', this.checked)"> Con pick</label>
+            <label class="xs soft" style="display:inline-flex; align-items:center; gap:5px;"><input type="checkbox" id="f-fav" onchange="setFilter('fav', this.checked)"> ★ Favoritos</label>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th style="width:28px"></th>
+                  <th data-sort="match">Partido</th>
+                  <th data-sort="player">Jugador</th>
+                  <th data-sort="market">Mercado</th>
+                  <th data-sort="line" class="num">Línea</th>
+                  <th data-sort="over" class="num">Mejor Más</th>
+                  <th data-sort="under" class="num">Mejor Menos</th>
+                  <th data-sort="cons" class="num">Consenso (O/U)</th>
+                  <th data-sort="evOver" class="num">EV Más</th>
+                  <th data-sort="evUnder" class="num">EV Menos</th>
+                  <th data-sort="books" class="num">Casas</th>
+                  <th data-sort="pick">Pick</th>
+                </tr>
+              </thead>
+              <tbody id="rows-body"><tr><td colspan="12" class="empty">Cargando líneas…</td></tr></tbody>
+            </table>
+          </div>
+          <div class="pager" id="pager"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: EMBUDO Y MOTOR -->
+      <section class="tab-panel" id="tab-funnel">
+        <div class="two-col">
+          <div class="card">
+            <div class="card-head">
+              <div><h2>Embudo Cuantitativo</h2><div class="xs muted">Trazabilidad completa sin relajar umbrales</div></div>
+              <span class="pill cyan mono" id="funnel-tiers">A 0 · B 0 · C 0</span>
+            </div>
+            <div class="card-body" id="funnel-body"><div class="empty">Sin embudo.</div></div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:16px;">
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head"><div><h2>Parámetros del Motor v4.3.0</h2><div class="xs muted">Teoría de Juegos · Selección Adversa · Regreso Lesión · Kish n_eff</div></div></div>
+              <div class="card-body" id="engine-diag-body"></div>
+            </div>
+            <div class="card" style="margin-bottom:0;">
+              <div class="card-head"><div><h2>Diagnóstico de Scrapers (Kambi)</h2></div></div>
+              <div class="card-body" id="scraper-diag-body"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card" style="margin-top:16px;">
+          <div class="card-head">
+            <div>
+              <h2>📐 Backtest Walk-Forward &amp; Curva de Calibración (Sin Fuga Temporal)</h2>
+              <div class="xs muted">Evalúa el motor v4.0 (Minutos×Tasa + Bayes) partido a partido sobre game logs reales de nba_api</div>
+            </div>
+            <button class="btn primary" id="bt-run-btn" onclick="runBacktest()">▶ Ejecutar Backtest</button>
+          </div>
+          <div class="card-body" id="backtest-body">
+            <div class="empty">Pulsa <b>Ejecutar Backtest</b> para calcular Brier Score, Log-Loss y Curva de Calibración sobre los game logs actuales.</div>
+          </div>
+        </div>
+      </section>
+
+      <!-- TAB 5: VALIDACIÓN Y BANKROLL -->
+      <section class="tab-panel" id="tab-validation">
+        <div id="validation-root"><div class="card"><div class="card-body empty">Cargando validación…</div></div></div>
+      </section>
+    </main>
+  </div>
+</div>
+
+<!-- INSPECTOR ESTADÍSTICO DESLIZABLE -->
+<div class="drawer-backdrop" id="drawer-backdrop" onclick="closeDetail()"></div>
+<aside class="drawer" id="detail-drawer" aria-hidden="true">
+  <div class="drawer-head">
+    <div style="display:flex; align-items:center; gap:11px; min-width:0;">
+      <div id="detail-avatar"></div>
+      <div style="min-width:0;">
+        <h2 id="detail-title">Inspector Estadístico</h2>
+        <div class="xs muted" id="detail-sub"></div>
+      </div>
+    </div>
+    <button class="btn" onclick="closeDetail()">✕</button>
+  </div>
+  <div class="drawer-body" id="detail-body"></div>
+</aside>
+
+<!-- TOKEN MODAL -->
+<div class="modal-backdrop" id="token-modal" onclick="if(event.target===this) closeTokenModal()">
+  <div class="modal">
+    <h3>🔑 Configurar API_TOKEN</h3>
+    <p class="xs muted" style="margin-top:0;">Se guarda en <code>localStorage</code> de este navegador para habilitar Actualizar y las métricas financieras.</p>
+    <input type="password" id="api-token-input" placeholder="Pega tu API_TOKEN aquí…" autocomplete="off">
+    <div class="modal-actions">
+      <button class="btn" onclick="clearToken()">Borrar</button>
+      <button class="btn" onclick="closeTokenModal()">Cancelar</button>
+      <button class="btn primary" onclick="saveToken()">Guardar</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script src="/static/pick_schedule.js?v=4.2.4-sync"></script>
+<script>
+const API = '';
+const MARKET_SHORT = {
+  player_points: 'PTS', player_rebounds: 'REB', player_assists: 'AST',
+  player_pa: 'PTS+AST', player_pr: 'PTS+REB', player_threes: '3PT',
+  player_pra: 'PRA', player_ra: 'REB+AST'
+};
+const MARKET_LABELS = {
+  player_points: 'Puntos', player_rebounds: 'Rebotes', player_assists: 'Asistencias',
+  player_threes: 'Triples', player_pra: 'PRA', player_pr: 'P+R', player_pa: 'P+A', player_ra: 'R+A'
+};
+const DIST_LABELS = {
+  negative_binomial: 'Binomial Negativa',
+  gamma_poisson: 'Gamma-Poisson Bayes',
+  beta_binomial_3pt: 'Beta-Binomial 3PT',
+  poisson: 'Poisson',
+  truncated_normal: 'Normal Truncada (0+)',
+  empirical: 'CDF Empírica',
+  empirical_hybrid: 'Empírica + Normal',
+  ensemble_discrete: 'Ensamble por mercado'
+};
+const TIERS = [
+  { code: 'A', label: 'Tier A · Mayor prioridad', cls: 'tier-a', dot: '🟢' },
+  { code: 'B', label: 'Tier B · Señales adicionales', cls: 'tier-b', dot: '🟡' },
+  { code: 'C', label: 'Tier C — Opcionales', cls: 'tier-c', dot: '🟠' }
+];
+const TAB_TITLES = {
+  slate: ['Jornada NBA · Ordenada por Fecha y Horario (Colombia)', 'Próximos partidos sin iniciar · horarios Colombia · B2B, casas, props y tendencias'],
+  insights: ['Props · Análisis & Insights', 'Tendencias L15 con barras partido a partido + Wilson LB + capa Quant EV*'],
+  picks: ['Picks del Modelo · Capa Alpha (Unidades)', 'Independiente del bankroll · Minutos×Tasa · EWMA · Familias por mercado · Evidencia temporal'],
+  lines: ['Explorador Completo de Líneas', 'Todas las líneas capturadas en casas de Colombia con consenso Power no-vig'],
+  funnel: ['Embudo, Motor v4.0 & Backtest Walk-Forward', 'Trazabilidad del pipeline + calibración Brier/Log-Loss sin fuga temporal'],
+  validation: ['Validación Modo Papel & Bankroll', 'Seguimiento de metas CLV (150), calibración (250) y exposición diaria America/Bogota']
+};
+
+const state = {
+  activeTab: 'slate',
+  slate: [], insights: [], events: {}, picks: [], parlays: [], paperParlays: [], props: [], summary: {},
+  picksMeta: { stale: false, stale_reason: '' },
+  status: {}, injuries: {}, b2b: {},
+  validation: null, bankroll: null, bets: [], exposure: null, financialAuthError: false,
+  rows: [], filtered: [], favorites: new Set(),
+  insFilters: { q: '', market: '', side: '', venue: '', quant: 'all', minHr: 60, matchKey: '', sort: 'quant_wilson' },
+  slateFilter: 'all', slateSearch: '',
+  pickDay: 'today', pickMode: 'alpha', pickGroup: 'schedule', pickSearch: '', simBankroll: 0,
+  filters: { q: '', market: '', book: '', match: '', picked: false, fav: false },
+  sort: { key: 'evOver', dir: -1 }, page: 1, pageSize: 50,
+  loading: false, refreshing: false, refreshTimer: null, lastUpdated: null, hasSnapshot: false
+};
+
+try {
+  const fav = JSON.parse(localStorage.getItem('nba_favorites') || '[]');
+  if (Array.isArray(fav)) state.favorites = new Set(fav);
+} catch (_) {}
+
+function esc(v) { return String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
+function fmtOdds(v) { return (v === null || v === undefined || Number.isNaN(Number(v))) ? '—' : Number(v).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:3,useGrouping:false}); }
+function fmtPct(v) { return (v === null || v === undefined || Number.isNaN(Number(v))) ? '—' : `${Number(v).toFixed(1)}%`; }
+function fmtEv(v) { return (v === null || v === undefined || Number.isNaN(Number(v))) ? '—' : `${Number(v) > 0 ? '+' : ''}${Number(v).toFixed(2)}%`; }
+function evClass(v) { return (v === null || v === undefined) ? 'muted' : (Number(v) > 0 ? 'green' : 'red'); }
+function money(v) { return (v === null || v === undefined || Number.isNaN(Number(v))) ? '—' : `$${Math.round(Number(v)).toLocaleString('es-CO')}`; }
+function initials(name) {
+  const parts = String(name || '?').trim().split(/\s+/);
+  return ((parts[0]?.[0] || '') + (parts[parts.length - 1]?.[0] || '')).toUpperCase() || '?';
+}
+function headshotUrl(playerId) {
+  const id = Number(playerId);
+  return (Number.isFinite(id) && id > 0) ? `https://cdn.nba.com/headshots/nba/latest/260x190/${id}.png` : '';
+}
+function renderAvatar(name, playerId, sizeCls = '') {
+  const url = headshotUrl(playerId);
+  const init = esc(initials(name));
+  const img = url ? `<img src="${url}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.remove()">` : '';
+  return `<div class="avatar-box ${sizeCls}"><span class="av-fallback">${init}</span>${img}</div>`;
+}
+function setSimBankroll(val) {
+  const n = Number(val);
+  state.simBankroll = (Number.isFinite(n) && n > 0) ? n : 0;
+  try { localStorage.setItem('nba_sim_bankroll', String(state.simBankroll)); } catch (_) {}
+  renderPicks();
+  renderSlate();
+}
+function fmtShortTime(iso) {
+  if (!iso) return 'Hoy';
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return 'Hoy';
+  return d.toLocaleTimeString('es-CO', { hour: 'numeric', minute: '2-digit', timeZone: 'America/Bogota' });
+}
+function fmtDate(iso) {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? String(iso) : d.toLocaleString('es-CO', { month: 'short', day: '2-digit', hour: '2-digit', minute: '2-digit', timeZone: 'America/Bogota' });
+}
+function normPlayer(p) { return String(p?.canonical_player || p?.player || '').toLowerCase().trim(); }
+function persistFavorites() { try { localStorage.setItem('nba_favorites', JSON.stringify([...state.favorites])); } catch (_) {} }
+
+function toast(msg, type = '') {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.className = `toast show ${type}`;
+  clearTimeout(el._t);
+  el._t = setTimeout(() => { el.className = 'toast'; }, 4200);
+}
+
+function getToken() { try { return localStorage.getItem('nba_api_token') || ''; } catch (_) { return ''; } }
+function updateTokenDot() { const d = document.getElementById('token-dot'); if (d) d.className = getToken() ? 'dot' : 'dot bad'; }
+function tokenHeaders() { const t = getToken(); return t ? { 'X-API-Token': t } : {}; }
+function openTokenModal() { document.getElementById('api-token-input').value = getToken(); document.getElementById('token-modal').classList.add('open'); setTimeout(() => document.getElementById('api-token-input').focus(), 30); }
+function closeTokenModal() { document.getElementById('token-modal').classList.remove('open'); }
+function saveToken() {
+  const val = (document.getElementById('api-token-input').value || '').trim();
+  try { if (val) localStorage.setItem('nba_api_token', val); else localStorage.removeItem('nba_api_token'); } catch (_) {}
+  updateTokenDot(); closeTokenModal(); toast(val ? 'API_TOKEN guardado.' : 'Token borrado.'); loadAll({ silent: true }); loadFinancials();
+}
+function clearToken() {
+  try { localStorage.removeItem('nba_api_token'); } catch (_) {}
+  document.getElementById('api-token-input').value = ''; updateTokenDot(); closeTokenModal(); toast('Token borrado.'); loadAll({ silent: true }); loadFinancials();
+}
+
+async function recordPaperResult() {
+  const id = (document.getElementById('paper-prediction-id')?.value || '').trim();
+  const raw = document.getElementById('paper-actual-value')?.value ?? '';
+  const actual = Number(raw);
+  if (!getToken()) { openTokenModal(); return; }
+  if (!/^[a-f0-9]{64}$/.test(id) || raw === '' || !Number.isInteger(actual) || actual < 0) {
+    toast('Introduce el ID del pick y un conteo entero no negativo.'); return;
+  }
+  try {
+    await fetchJson('/api/predictions/' + encodeURIComponent(id) + '/settle', {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({actual_value:actual})
+    });
+    toast('Resultado en papel registrado.'); await loadFinancials();
+  } catch (err) { toast('No se pudo registrar: ' + err.message); }
+}
+
+async function fetchJson(path, opts) {
+  const res = await fetch(`${API}${path}`, { ...(opts || {}), headers: { ...(opts?.headers || {}), ...tokenHeaders() } });
+  if (res.status === 404) return null;
+  if (res.status === 401) { const err = new Error('401 Unauthorized'); err.status = 401; throw err; }
+  if (!res.ok) throw new Error(`HTTP ${res.status}: ${(await res.text()).slice(0, 140)}`);
+  return res.json();
+}
+
+function switchTab(tab) {
+  state.activeTab = tab;
+  document.querySelectorAll('.sb-item[data-tab]').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+  document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('active', p.id === `tab-${tab}`));
+  const [title, sub] = TAB_TITLES[tab] || ['NBA Quant Bot', ''];
+  document.getElementById('view-title').textContent = title;
+  document.getElementById('view-sub').textContent = sub;
+  if (tab === 'validation') loadFinancials();
+}
+
+async function loadAll({ silent = false } = {}) {
+  if (state.loading) return;
+  state.loading = true;
+  const now = new Date();
+  document.getElementById('today-pill').textContent = new Intl.DateTimeFormat('es-CO', {timeZone:'America/Bogota', day:'numeric',month:'short'}).format(now);
+
+  const results = await Promise.allSettled([
+    fetchJson('/api/nba/slate'),
+    fetchJson('/api/nba/insights?min_hit_rate=50'),
+    fetchJson('/api/nba/picks'),
+    fetchJson('/api/nba/props'),
+    fetchJson('/api/nba/injuries'),
+    fetchJson('/api/nba/b2b'),
+    fetchJson('/api/nba/refresh/status')
+  ]);
+  const [slateR, insR, picksR, propsR, injR, b2bR, statusR] = results;
+  if (slateR.status === 'fulfilled' && slateR.value) state.slate = slateR.value.games || [];
+  else if (slateR.status === 'fulfilled') state.slate = [];
+  const ins = insR.status === 'fulfilled' ? insR.value : null;
+  const picks = picksR.status === 'fulfilled' ? picksR.value : null;
+  const props = propsR.status === 'fulfilled' ? propsR.value : null;
+  state.hasSnapshot = !!(picks || props || ins);
+
+  const apiOk = picksR.status === 'fulfilled' && propsR.status === 'fulfilled';
+  updateApiStatus(apiOk);
+  if (!apiOk && !silent) toast('Error consultando API local.', 'error');
+
+  if (ins) {
+    state.insights = ins.insights || [];
+    state.events = ins.events || {};
+  } else if (insR.status === 'fulfilled') {
+    state.insights = []; state.events = {};
+  }
+  if (picks) {
+    state.picks = [...(picks.tier_a || []), ...(picks.tier_b || []), ...(picks.tier_c || [])];
+    state.parlays = picks.parlays || [];
+    state.paperParlays = picks.paper_parlays || [];
+    state.summary = picks.summary || {};
+    state.picksMeta = { stale: !!picks.stale, stale_reason: picks.stale_reason || picks.summary?.stale_reason || '' };
+    state.lastUpdated = picks.updated_at || props?.updated_at || null;
+  } else if (picksR.status === 'fulfilled') {
+    state.picks = []; state.parlays = []; state.summary = {};
+  }
+  if (props) {
+    state.props = props.props || [];
+    state.lastUpdated = state.lastUpdated || props.updated_at;
+  } else if (propsR.status === 'fulfilled') {
+    state.props = [];
+  }
+  if (injR.status === 'fulfilled' && injR.value) state.injuries = injR.value;
+  if (b2bR.status === 'fulfilled' && b2bR.value) state.b2b = b2bR.value;
+  if (statusR.status === 'fulfilled' && statusR.value) {
+    state.status = statusR.value;
+    if (statusR.value.running) startRefreshPolling();
+  }
+
+  buildRows();
+  renderAll();
+  if (getToken()) loadFinancials();
+  state.loading = false;
+}
+
+async function loadFinancials() {
+  if (!getToken()) {
+    state.financialAuthError = true;
+    renderValidation(); renderKpis();
+    return;
+  }
+  const results = await Promise.allSettled([
+    fetchJson('/api/analytics/validation'),
+    fetchJson('/api/bankroll'),
+    fetchJson('/api/bets?limit=50'),
+    fetchJson('/api/exposure')
+  ]);
+  state.financialAuthError = results.some(r => r.status === 'rejected' && r.reason?.status === 401);
+  if (!state.financialAuthError) {
+    if (results[0].status === 'fulfilled') state.validation = results[0].value;
+    if (results[1].status === 'fulfilled') state.bankroll = results[1].value;
+    if (results[2].status === 'fulfilled') state.bets = results[2].value?.bets || [];
+    if (results[3].status === 'fulfilled') state.exposure = results[3].value;
+  }
+  renderValidation(); renderKpis();
+}
+
+function powerDevig(oa, ob) {
+  const pa = 1 / oa, pb = 1 / ob, tot = pa + pb;
+  if (!(pa > 0 && pb > 0 && tot > 0)) return [0.5, 0.5];
+  if (Math.abs(tot - 1) < 1e-6) return [pa / tot, pb / tot];
+  let lo = tot > 1 ? 1.0 : 0.05, hi = tot > 1 ? 30.0 : 1.0;
+  for (let i = 0; i < 35; i++) {
+    const mid = (lo + hi) / 2;
+    const val = Math.pow(pa, mid) + Math.pow(pb, mid) - 1;
+    if ((tot > 1 && val > 0) || (tot < 1 && val < 0)) lo = mid; else hi = mid;
+  }
+  const k = (lo + hi) / 2;
+  const qa = Math.pow(pa, k), qb = Math.pow(pb, k), qt = qa + qb;
+  return [qa / qt, qb / qt];
+}
+
+function buildRows() {
+  const map = new Map();
+  for (const p of state.props) {
+    if (!p || !PickSchedule.matches({...p,start_time:p.start_time||state.events?.[p.match_key]?.start_time},"all")) continue;
+    const line = Number(p.line);
+    if (!Number.isFinite(line)) continue;
+    const key = [p.match_key || p.match_name || '', normPlayer(p), p.market || '', line].join('§');
+    let row = map.get(key);
+    if (!row) {
+      row = {
+        key, match_key: p.match_key || '', match: p.match_name || p.match_key || '—',
+        player: p.player || '—', canonical_player: p.canonical_player || p.player || '',
+        player_id: p.player_id || null,
+        market: p.market || '', line, lineLabel: p.line_label || String(line), isLive: !!p.is_live,
+        entries: [], books: new Set(), bestOver: null, bestUnder: null,
+        consOver: null, consUnder: null, evOver: null, evUnder: null, pick: null
+      };
+      map.set(key, row);
+    }
+    if (!row.player_id && p.player_id) row.player_id = p.player_id;
+    row.entries.push(p);
+    if (p.is_live) row.isLive = true;
+    const book = p.bookmaker || '?';
+    row.books.add(book);
+    if (p.over_odds && (!row.bestOver || Number(p.over_odds) > row.bestOver.odds)) row.bestOver = { odds: Number(p.over_odds), book };
+    if (p.under_odds && (!row.bestUnder || Number(p.under_odds) > row.bestUnder.odds)) row.bestUnder = { odds: Number(p.under_odds), book };
+  }
+  const pickMap = new Map();
+  for (const p of state.picks) {
+    if (!p || p.kind !== 'prop') continue;
+    pickMap.set(`${normPlayer(p)}§${p.market_code || ''}§${Number(p.line)}`, p);
+  }
+  const rows = [...map.values()];
+  for (const r of rows) {
+    r.bookCount = r.books.size;
+    const cons = [];
+    for (const e of r.entries) {
+      const o = Number(e.over_odds), u = Number(e.under_odds);
+      if (o > 1 && u > 1) { const [po, pu] = powerDevig(o, u); cons.push({ over: po, under: pu }); }
+    }
+    if (cons.length) {
+      r.consOver = cons.reduce((a, x) => a + x.over, 0) / cons.length;
+      r.consUnder = cons.reduce((a, x) => a + x.under, 0) / cons.length;
+    }
+    if (r.bookCount >= 2 && r.consOver !== null && r.bestOver) r.evOver = (r.bestOver.odds * r.consOver - 1) * 100;
+    if (r.bookCount >= 2 && r.consUnder !== null && r.bestUnder) r.evUnder = (r.bestUnder.odds * r.consUnder - 1) * 100;
+    r.pick = pickMap.get(`${normPlayer(r)}§${r.market}§${r.line}`) || null;
+  }
+  state.rows = rows;
+  applyFilters(false);
+}
+
+function updateApiStatus(ok) {
+  const pill = document.getElementById('api-pill');
+  const sb = document.getElementById('sb-status');
+  const running = !!state.status?.running || state.refreshing;
+  if (running) {
+    const pct = Number(state.status?.progress || 0);
+    pill.innerHTML = `<span class="dot busy"></span>Refresh ${pct}% · ${esc(state.status?.stage || '')}`;
+    sb.textContent = `Refrescando ${pct}%…`;
+  } else {
+    const ts = state.lastUpdated ? fmtDate(state.lastUpdated) : 'Sin snapshot';
+    pill.innerHTML = `<span class="dot ${ok ? '' : 'bad'}"></span>${ok ? esc(ts) : 'API offline'}`;
+    sb.textContent = ok ? `API OK · ${ts}` : 'API sin conexión';
+  }
+  document.getElementById('refresh-bar').style.width = running ? `${Math.max(Number(state.status?.progress || 0), 5)}%` : '0%';
+  document.getElementById('refresh-btn').disabled = running;
+  document.getElementById('refresh-stats-btn').disabled = running;
+  document.getElementById('refresh-label').textContent = running ? 'Actualizando…' : 'Actualizar líneas';
+  document.getElementById('refresh-icon').innerHTML = running ? '<span class="spinner"></span>' : '↻';
+}
+
+function renderAll() {
+  renderGlobalAlerts();
+  renderSlate();
+  renderInsights();
+  renderKpis();
+  renderPicks();
+  renderFilters();
+  renderTable();
+  renderFunnelAndEngine();
+  renderValidation();
+  document.getElementById('badge-picks').textContent = String(state.picks.length);
+  document.getElementById('badge-lines').textContent = String(state.rows.length);
+}
+
+function renderGlobalAlerts() {
+  const alerts = [];
+  if (state.summary?.blocked_reason) {
+    alerts.push(`<div class="alert-banner danger"><div><strong>⛔ REFRESH BLOQUEADO:</strong> ${esc(state.summary.blocked_reason)}</div><button class="btn" onclick="triggerRefresh(false)">Reintentar</button></div>`);
+  }
+  if (state.picksMeta.stale) {
+    alerts.push(`<div class="alert-banner danger"><div><strong>⚠️ SNAPSHOT CADUCADO:</strong> ${esc(state.picksMeta.stale_reason)}. Refresca antes de evaluar apuestas.</div><button class="btn primary" onclick="triggerRefresh(false)">Actualizar</button></div>`);
+  }
+  document.getElementById('global-alerts').innerHTML = alerts.join('');
+}
+
+/* ==================== TAB 1: INSIGHTS (APPDECRACKS + QUANT) ==================== */
+function setInsFilter(key, val) {
+  state.insFilters[key] = val;
+  if (key === 'minHr') document.getElementById('ins-hr-val').textContent = `${val}%`;
+  if (key === 'side') document.querySelectorAll('#ins-side-seg button').forEach(b => b.classList.toggle('active', b.dataset.v === val));
+  if (key === 'venue') document.querySelectorAll('#ins-venue-seg button').forEach(b => b.classList.toggle('active', b.dataset.v === val));
+  if (key === 'quant') document.querySelectorAll('#ins-quant-seg button').forEach(b => b.classList.toggle('active', b.dataset.v === val));
+  renderInsights();
+}
+
+function renderHitSegments(seq) {
+  const arr = (seq || []).slice(-15);
+  if (!arr.length) return '';
+  return `<div class="hit-segs" title="Últimos ${arr.length} partidos (verde = hit, rojo = fallo, amarillo = push)">
+    ${arr.map(v => `<span class="hseg ${v === 1 ? 'hit' : (v === -1 ? 'push' : 'miss')}"></span>`).join('')}
+  </div>`;
+}
+
+function renderInsights() {
+  const f = state.insFilters;
+  const q = f.q.trim().toLowerCase();
+
+  // Market pills
+  const order = ['player_points', 'player_rebounds', 'player_assists', 'player_pa', 'player_pr', 'player_threes', 'player_pra', 'player_ra'];
+  document.getElementById('ins-market-pills').innerHTML =
+    `<button class="mpill ${!f.market ? 'active' : ''}" onclick="setInsFilter('market', '')">Todos</button>` +
+    order.map(m => `<button class="mpill ${f.market === m ? 'active' : ''}" onclick="setInsFilter('market', '${m}')">${esc(MARKET_SHORT[m] || m)}</button>`).join('');
+
+  // Match strip from events + insights
+  const matchMap = new Map();
+  for (const g of (state.slate || []).filter(g=>PickSchedule.matches(g,"all"))) {
+    matchMap.set(g.match_key, {
+      key: g.match_key, label: `${g.away_abbr || '?'} @ ${g.home_abbr || '?'}`,
+      time: `${g.day_label} · ${g.time_co}`, ts: g.start_ts ?? 9e15
+    });
+  }
+  for (const [mk, ev] of Object.entries(state.events || {})) {
+    if (!PickSchedule.matches(ev,"all")) continue;
+    if (!matchMap.has(mk)) {
+      const ts = ev.start_time ? (Date.parse(ev.start_time) / 1000 || 9e15) : 9e15;
+      matchMap.set(mk, { key: mk, label: `${ev.away_abbr || '?'} @ ${ev.home_abbr || '?'}`, time: fmtShortTime(ev.start_time), ts });
+    }
+  }
+  const matches = [...matchMap.values()].sort((a, b) => a.ts - b.ts);
+  document.getElementById('ins-match-strip').innerHTML =
+    `<button class="match-chip ${!f.matchKey ? 'active' : ''}" onclick="setInsFilter('matchKey', '')"><span class="mc-teams">Todos</span><span class="mc-time">Hoy (${matches.length})</span></button>` +
+    matches.map(m => `<button class="match-chip ${f.matchKey === m.key ? 'active' : ''}" onclick="setInsFilter('matchKey', '${esc(m.key)}')"><span class="mc-teams">${esc(m.label)}</span><span class="mc-time">${esc(m.time)}</span></button>`).join('');
+
+  const filtered = state.insights.filter(it => {
+    const event=state.events?.[it.match_key]||(state.slate||[]).find(g=>g.match_key===it.match_key);
+    if(!PickSchedule.matches({...event,...it,start_time:it.start_time||event?.start_time},"all"))return false;
+    if (it.hit_rate_pct < f.minHr) return false;
+    if (f.market && it.market !== f.market) return false;
+    if (f.side && it.side !== f.side) return false;
+    if (f.venue && it.venue !== f.venue) return false;
+    if (f.matchKey && it.match_key !== f.matchKey) return false;
+    if (f.quant === 'picks' && !it.has_pick) return false;
+    if (f.quant === 'bettable' && !it.bettable) return false;
+    if (q && !`${it.player} ${it.team} ${it.opponent} ${it.market_short} ${it.match_name}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+
+  filtered.sort((a, b) => {
+    if (f.sort === 'quant_wilson') {
+      return (b.bettable - a.bettable) || (b.has_pick - a.has_pick) || ((b.ev_shrunk_pct ?? -99) - (a.ev_shrunk_pct ?? -99)) || (b.wilson_lb_pct - a.wilson_lb_pct);
+    }
+    if (f.sort === 'hit_rate') return (b.hit_rate_pct - a.hit_rate_pct) || (b.wilson_lb_pct - a.wilson_lb_pct);
+    if (f.sort === 'gap') return (b.hit_vs_implied_pct - a.hit_vs_implied_pct) || (b.wilson_lb_pct - a.wilson_lb_pct);
+    if (f.sort === 'streak') return (b.streak - a.streak) || (b.wilson_lb_pct - a.wilson_lb_pct);
+    return (b.wilson_lb_pct - a.wilson_lb_pct) || (b.hit_rate_pct - a.hit_rate_pct);
+  });
+
+  document.getElementById('badge-insights').textContent = String(filtered.length);
+  const withPick = filtered.filter(x => x.has_pick).length;
+  document.getElementById('ins-meta-strip').innerHTML = `
+    <span class="meta-pill"><span class="dot"></span>${state.rows.length} con cuota</span>
+    <span class="meta-pill mono">${filtered.length} tendencias (≥${f.minHr}%)</span>
+    <span class="meta-pill mono">${matches.length} juegos</span>
+    <span class="meta-pill cyan mono">${withPick} coinciden con Pick Quant EV+</span>`;
+
+  const grid = document.getElementById('insights-grid');
+  if (!filtered.length) {
+    grid.innerHTML = `<div class="card" style="grid-column:1/-1;"><div class="empty">${state.hasSnapshot ? 'No hay tendencias con estos filtros. Baja el slider de Hit Rate o cambia de mercado/partido.' : 'Sin snapshot todavía. Pulsa “Actualizar líneas” en la barra izquierda.'}</div></div>`;
+    return;
+  }
+
+  grid.innerHTML = filtered.slice(0, 60).map((it, idx) => {
+    const venueTxt = it.is_home ? `vs ${it.opponent}` : `@ ${it.opponent}`;
+    const sideLabel = it.side === 'over' ? 'Más' : 'Menos';
+    const quantBadge = it.has_pick
+      ? `<span class="pill ${esc(String(it.tier || '').toLowerCase())}">${!it.needs_review ? `TIER ${esc(it.tier)} · EV+` : `TIER ${esc(it.tier)} · REV`}</span>`
+      : '<span class="pill">Solo tendencia</span>';
+    return `<article class="insight-card ${it.tier === 'A' && it.bettable ? 'has-tier-a' : ''}" data-ins-idx="${idx}">
+      <div class="ic-head">
+        <div class="ic-player-wrap">
+          ${renderAvatar(it.player, it.player_id)}
+          <div style="min-width:0;">
+            <div class="ic-name">${esc(it.player)} <span class="xs muted">${esc(it.team)}</span></div>
+            <div class="ic-meta">${esc(venueTxt)} · ${esc(fmtShortTime(it.start_time))} · ${esc(it.bookmaker)}</div>
+          </div>
+        </div>
+        ${quantBadge}
+      </div>
+
+      <div class="ic-headline">${esc(it.headline)}</div>
+
+      <div class="ic-line-row">
+        <div class="ic-line-left">
+          <span class="side-tag ${it.side}">${sideLabel}</span>
+          <span class="mono">${esc(it.line_label)} ${esc(it.market_short)}</span>
+        </div>
+        <span class="odds-pill mono">${fmtOdds(it.odds)}</span>
+      </div>
+
+      ${renderHitSegments(it.recent_hits)}
+
+      <div class="ic-foot">
+        <span class="green mono"><b>${it.hit_rate_pct.toFixed(0)}%</b> <span class="muted">en últimos ${it.non_push_games} juegos</span></span>
+        <span class="xs muted mono">Wilson LB ${it.wilson_lb_pct.toFixed(0)}%${it.streak >= 3 ? ` · 🔥${it.streak}` : ''}</span>
+      </div>
+
+      <div class="ic-quant-bar">
+        ${it.has_pick
+          ? `<span>Modelo: <b class="cyan mono">${fmtPct(it.est_prob_pct)}</b> · Proy <b class="mono">${it.projection}</b></span>
+             <span class="mono ${evClass(it.ev_shrunk_pct)}"><b>EV* ${fmtEv(it.ev_shrunk_pct)}</b> <span class="muted">(${fmtEv(it.ev_pct)})</span></span>`
+          : `<span class="muted">Implícita casa: <b class="mono">${fmtPct(it.implied_prob_pct)}</b></span>
+             <span class="xs muted">Sin EV+ suficiente tras log-odds</span>`}
+      </div>
+    </article>`;
+  }).join('');
+
+  grid.querySelectorAll('[data-ins-idx]').forEach(el => {
+    el.addEventListener('click', () => {
+      const it = filtered[Number(el.dataset.insIdx)];
+      if (it) openDetailFromInsight(it);
+    });
+  });
+}
+
+/* ==================== TAB 0: JORNADA (POR HORARIO) ==================== */
+function setSlateFilter(v) {
+  state.slateFilter = v;
+  document.querySelectorAll('#slate-filter-seg button').forEach(b => b.classList.toggle('active', b.dataset.v === v));
+  renderSlate();
+}
+function setSlateSearch(v) { state.slateSearch = v; renderSlate(); }
+
+function renderSlate() {
+  const games = (state.slate || []).filter(g=>PickSchedule.matches(g,"all"));
+  document.getElementById('badge-slate').textContent = String(games.length);
+  const totalProps = games.reduce((a, g) => a + Number(g.props_count || 0), 0);
+  const totalA = state.picks.filter(p => p.tier === 'A').length;
+  const totalBet = state.picks.filter(p => p.signal_status === 'BETTABLE').length;
+  const totalPaper = state.picks.filter(p => p.signal_status === 'PAPER_SIGNAL').length;
+  const b2bCount = games.reduce((a, g) => a + (g.home_b2b !== 'none' ? 1 : 0) + (g.away_b2b !== 'none' ? 1 : 0), 0);
+
+  document.getElementById('slate-kpis').innerHTML = `
+    <div class="kpi-card"><span class="kpi-label">Partidos en Jornada</span><span class="kpi-val mono">${games.length}</span><span class="kpi-sub">Ordenados cronológicamente (COT)</span></div>
+    <div class="kpi-card"><span class="kpi-label">Tier A Encontrados</span><span class="kpi-val mono ${totalA > 0 ? 'green' : 'muted'}">${totalA}</span><span class="kpi-sub">${totalBet} apostables · ${totalPaper} señales papel</span></div>
+    <div class="kpi-card"><span class="kpi-label">Combinadas Tier A</span><span class="kpi-val mono cyan">${state.parlays.length} <span class="xs muted">/ ${state.paperParlays.length} papel</span></span><span class="kpi-sub">Cuota ≤ 2.50 · Penaliz. 0.85</span></div>
+    <div class="kpi-card"><span class="kpi-label">Player Props Capturados</span><span class="kpi-val mono">${totalProps}</span><span class="kpi-sub">BetPlay · Rushbet · Stake · Betano</span></div>
+    <div class="kpi-card"><span class="kpi-label">Alertas Fatiga B2B/3in4</span><span class="kpi-val mono ${b2bCount > 0 ? 'amber' : 'green'}">${b2bCount}</span><span class="kpi-sub">B2B visita (-5.5%) vs local (-3.5%)</span></div>`;
+
+  const q = state.slateSearch.trim().toLowerCase();
+  const visible = games.filter(g => {
+    if (state.slateFilter === 'with_picks' && !(g.picks || []).length) return false;
+    if (state.slateFilter === 'with_props' && !g.props_count) return false;
+    if (q) {
+      const hay = `${g.match_name} ${g.home_abbr} ${g.away_abbr} ${(g.picks || []).map(p => p.player).join(' ')}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  document.getElementById('slate-meta').textContent = `${visible.length} de ${games.length} partidos · Hora local Colombia`;
+  const root = document.getElementById('slate-body');
+  if (!visible.length) {
+    root.innerHTML = `<div class="card"><div class="card-body empty">${state.hasSnapshot ? 'No quedan partidos prepartido con estos filtros. Los iniciados y finalizados se retiran de la jornada.' : 'Sin snapshot todavía. Pulsa “Actualizar líneas” en la barra izquierda.'}</div></div>`;
+    return;
+  }
+
+  // Agrupar cronológicamente por fecha Colombia
+  const byDay = new Map();
+  for (const g of visible) {
+    const dk = `${g.date_co}§${g.day_label}`;
+    if (!byDay.has(dk)) byDay.set(dk, []);
+    byDay.get(dk).push(g);
+  }
+
+  root.innerHTML = [...byDay.entries()].map(([dk, dayGames]) => {
+    const [dateIso, dayLabel] = dk.split('§');
+    const cards = dayGames.map(g => {
+      const b2bBadges = [];
+      if (g.away_b2b && g.away_b2b !== 'none') b2bBadges.push(`<span class="pill b">⚠️ ${esc(g.away_abbr)} ${esc(g.away_b2b.toUpperCase())}</span>`);
+      if (g.home_b2b && g.home_b2b !== 'none') b2bBadges.push(`<span class="pill b">⚠️ ${esc(g.home_abbr)} ${esc(g.home_b2b.toUpperCase())}</span>`);
+      const spreadTxt = g.home_spread !== null && g.home_spread !== undefined ? `${esc(g.home_abbr)} ${Number(g.home_spread) > 0 ? '+' : ''}${Number(g.home_spread).toFixed(1)}` : '';
+      const totalTxt = g.total_line !== null && g.total_line !== undefined ? `O/U ${Number(g.total_line).toFixed(1)}` : '';
+      const picksHtml = (g.picks || []).length
+        ? `<div class="gc-picks-list">
+            ${g.picks.slice(0, 5).map(p => {
+              const st = p.signal_status || (p.bettable ? 'BETTABLE' : 'REVIEW_BLOCKED');
+              const simCop = state.simBankroll > 0 ? ` · ${money(state.simBankroll * Number(p.kelly_pct || 0) / 100)}` : '';
+              const badge = st === 'REVIEW_BLOCKED'
+                ? `<span class="pill blocked">REV</span>`
+                : `<span class="alpha-badge ${Number(p.alpha_score || 0) >= 65 ? '' : 'mid'} mono">A${Math.round(Number(p.alpha_score || 0))} · ${Number(p.units || 0).toFixed(2)}u${simCop}</span>`;
+              return `<div class="gc-pick-row" data-slate-pick="${esc(p.match_key)}|${esc(p.player)}|${esc(p.market_code)}|${esc(p.line)}|${esc(p.side || '')}">
+                <div style="display:flex; align-items:center; gap:8px; min-width:0;">
+                  ${renderAvatar(p.player || p.selection, p.player_id, 'sm')}
+                  <div style="min-width:0;">
+                    <div class="small" style="font-weight:700; color:#fff;"><span class="pill ${esc(String(p.tier).toLowerCase())}" style="margin-right:5px;">${esc(p.tier)}</span>${esc(p.selection)}</div>
+                    <div class="xs muted mono">Cuota ${fmtOdds(p.odds)} (${esc(p.bookmaker)}) · EV* <b class="${evClass(p.ev_shrunk_pct)}">${fmtEv(p.ev_shrunk_pct)}</b> · Prob ${fmtPct(p.est_prob_pct)} · L15 ${p.hit_rate_l15_pct !== undefined ? `${Math.round(p.hit_rate_l15_pct)}%` : '—'}</div>
+                  </div>
+                </div>
+                ${badge}
+              </div>`;
+            }).join('')}
+          </div>`
+        : `<div class="xs muted" style="border-top:1px solid var(--border); padding-top:8px;">
+            ${g.props_count ? `Sin picks que superen EV/Tier entre ${g.props_count} props.` : 'Aún sin player props publicados por Kambi.'}
+            ${(g.top_insights || []).length ? ` Top tendencia: <b class="green">${esc(g.top_insights[0].player)} ${g.top_insights[0].side === 'over' ? 'Más' : 'Menos'} ${esc(g.top_insights[0].line_label)} ${esc(g.top_insights[0].market_short)} (${Math.round(g.top_insights[0].hit_rate_pct)}%)</b>` : ''}
+          </div>`;
+
+      return `<article class="game-card ${g.tier_a_count > 0 ? 'has-a' : ''}">
+        <div class="gc-top">
+          <div>
+            <span class="gc-time mono">${g.is_live ? '🔴 EN VIVO' : `🕒 ${esc(g.time_co)}`}</span>
+            <div class="gc-match">${esc(g.away_team)} @ ${esc(g.home_team)}</div>
+            <div class="gc-sub mono">
+              ${spreadTxt ? `<span>Spread: <b>${spreadTxt}</b></span>` : ''}
+              ${totalTxt ? `<span>Total: <b>${totalTxt}</b></span>` : ''}
+              <span>Props: <b>${g.props_count}</b></span>
+              <span>Casas: ${esc((g.books || []).join(', ') || '—')}</span>
+            </div>
+          </div>
+          <div style="display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end;">
+            ${g.tier_a_count ? `<span class="pill a mono">A:${g.tier_a_count}</span>` : ''}
+            ${g.tier_b_count ? `<span class="pill b mono">B:${g.tier_b_count}</span>` : ''}
+            ${g.tier_c_count ? `<span class="pill c mono">C:${g.tier_c_count}</span>` : ''}
+            ${b2bBadges.join('')}
+          </div>
+        </div>
+        ${picksHtml}
+      </article>`;
+    }).join('');
+
+    return `<section class="day-section">
+      <div class="day-header">
+        <h3>📅 ${esc(dayLabel)} · ${esc(dateIso)}</h3>
+        <span class="pill mono">${dayGames.length} partidos</span>
+      </div>
+      <div class="slate-grid">${cards}</div>
+    </section>`;
+  }).join('');
+
+  root.querySelectorAll('[data-slate-pick]').forEach(el => {
+    el.addEventListener('click', () => {
+      const [mk, pl, mkt, ln, sd] = el.dataset.slatePick.split('|');
+      const found = state.picks.find(p => p.match_key === mk && p.player === pl && p.market_code === mkt && String(p.line) === ln && (!sd || p.side === sd));
+      if (found) openDetailFromPick(found);
+    });
+  });
+}
+
+/* ==================== TAB 2: PICKS DEL MODELO ==================== */
+function renderKpis() {
+  const dayPicks=state.picks.filter(p=>PickSchedule.matches(p,state.pickDay));
+  const average=field=>dayPicks.length?dayPicks.reduce((sum,p)=>sum+Number(p[field]||0),0)/dayPicks.length:0;
+  const diag = state.summary?.model_diagnostics || {};
+  const alphaValid = dayPicks.filter(p => p.alpha_valid || !p.needs_review).length;
+  const tierA = dayPicks.filter(p => p.tier === 'A').length;
+  const bettable = dayPicks.filter(p => p.signal_status === 'BETTABLE' || Number(p.payout?.stake_cop || 0) > 0).length;
+  const review = dayPicks.filter(p => p.needs_review).length;
+  const totalUnits = dayPicks.filter(p => p.alpha_valid || !p.needs_review).reduce((a, p) => a + Number(p.units || 0), 0);
+  const avgRaw = average('ev_pct');
+  const avgShrunk = average('ev_shrunk_pct');
+  const avgSe = average('edge_se_pct');
+
+  document.getElementById('kpi-strip').innerHTML = `
+    <div class="kpi-card"><span class="kpi-label">Señales Alpha Válidas</span><span class="kpi-val mono ${alphaValid > 0 ? 'green' : 'muted'}">${alphaValid} <span class="small muted">/ ${dayPicks.length}</span></span><span class="kpi-sub">Tier A: <b>${tierA}</b> · Revisión: ${review}</span></div>
+    <div class="kpi-card"><span class="kpi-label">Tamaño Total (Unidades)</span><span class="kpi-val mono cyan">${totalUnits.toFixed(2)} u</span><span class="kpi-sub">1u = 2% bankroll · ${bettable} ejecutables COP</span></div>
+    <div class="kpi-card"><span class="kpi-label">EV* Contraído / Bruto</span><span class="kpi-val mono green">${dayPicks.length ? fmtEv(avgShrunk) : '—'}</span><span class="kpi-sub">Bruto: ${dayPicks.length ? fmtEv(avgRaw) : '—'}</span></div>
+    <div class="kpi-card"><span class="kpi-label">SE Promedio · Confluencia</span><span class="kpi-val mono">${dayPicks.length ? fmtPct(avgSe) : '—'}</span><span class="kpi-sub">⚡ ${dayPicks.filter(p=>p.signal_confluence==='DOUBLE_CONFLUENCE').length} doble confluencia</span></div>
+    <div class="kpi-card"><span class="kpi-label">Motor Activo</span><span class="kpi-val mono" style="font-size:0.95rem; margin-top:6px;">v4.3.0 · Evaluación</span><span class="kpi-sub">Min×Tasa · BetaBin 3PT · DvP</span></div>`;
+}
+
+function setPickMode(mode) {
+  state.pickMode = mode;
+  document.querySelectorAll('#pick-mode-seg button').forEach(b => b.classList.toggle('active', b.dataset.v === mode));
+  renderPicks();
+}
+function setPickGroup(g) {
+  state.pickGroup = g;
+  document.querySelectorAll('#pick-group-seg button').forEach(b => b.classList.toggle('active', b.dataset.v === g));
+  renderPicks();
+}
+function setPickSearch(v) { state.pickSearch = v; renderPicks(); }
+
+function renderPickCard(p, idx) {
+  const stake = Number(p.payout?.stake_cop || 0);
+  const st = p.signal_status || (stake > 0 ? 'BETTABLE' : (p.needs_review ? 'REVIEW_BLOCKED' : 'PAPER_SIGNAL'));
+  const cardCls = st === 'BETTABLE' ? 'is-bettable' : (st === 'PAPER_SIGNAL' ? 'is-paper' : 'is-review');
+  const alpha = Number(p.alpha_score ?? 0);
+  const units = Number(p.units ?? 0);
+  const alphaCls = alpha >= 65 ? '' : (alpha >= 45 ? 'mid' : 'low');
+  const statusBadge = st === 'REVIEW_BLOCKED'
+    ? `<span class="pill blocked">REVISIÓN · 0.00u</span>`
+    : `<div style="display:flex; flex-direction:column; align-items:flex-end; gap:4px;">
+        <span class="alpha-badge ${alphaCls} mono">ALPHA ${alpha.toFixed(0)} · ${units.toFixed(2)}u</span>
+        <span class="xs muted mono">${state.simBankroll > 0 ? `Sim: ${money(state.simBankroll * Number(p.kelly_pct || 0) / 100)}` : `${Number(p.kelly_pct || 0).toFixed(2)}% bank`}</span>
+      </div>`;
+
+  const ev = Number(p.ev_pct || 0);
+  const evS = Number(p.ev_shrunk_pct ?? ev);
+  const p05 = Number(p.edge_p05_pct ?? -5);
+  const p95 = Number(p.edge_p95_pct ?? 10);
+  const minX = Math.min(-10, p05 - 2), maxX = Math.max(16, p95 + 2);
+  const posX = v => Math.max(0, Math.min(100, ((v - minX) / Math.max(1, maxX - minX)) * 100));
+  const warnings = (p.warnings || []).filter(Boolean);
+
+  const extraTags = [];
+  if (p.signal_confluence === 'DOUBLE_CONFLUENCE') extraTags.push(`<span class="pill conf">⚡ DOBLE CONFLUENCIA (+${Number(p.book_edge_pct || 0).toFixed(1)}%)</span>`);
+  if (p.return_from_injury) extraTags.push(`<span class="pill b">🩹 REGRESO LESIÓN</span>`);
+  if (p.adverse_selection_risk) extraTags.push(`<span class="pill blocked">🎯 SEL. ADVERSA (${p.market_gap_pp}pp)</span>`);
+
+  return `<article class="pick-card ${cardCls}" data-pick-idx="${idx}">
+    <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:9px;">
+      <div style="display:flex; align-items:center; gap:9px; min-width:0;">
+        ${renderAvatar(p.player || p.selection, p.player_id)}
+        <div style="min-width:0;">
+          <div style="font-weight:800; color:#fff; font-size:0.88rem; line-height:1.25;">${esc(p.player || p.selection || '—')}<span class="pick-subselection">${esc(p.side === 'under' ? 'Menos de' : p.side === 'over' ? 'Más de' : '')} ${esc(p.line ?? p.line_label ?? '')} · ${esc(p.market || '')}</span></div>
+          <div class="xs muted">${esc(p.match_name || '')} · ${esc(fmtDate(p.start_time))} · <b>${esc(p.bookmaker || '')}</b> · ${esc(DIST_LABELS[p.distribution] || p.distribution || '')}</div>
+        </div>
+      </div>
+      ${statusBadge}
+    </div>
+
+    ${extraTags.length ? `<div style="display:flex; gap:5px; flex-wrap:wrap; margin-top:7px;">${extraTags.join('')}</div>` : ''}
+    <div class="pm-grid">
+      <div><span class="pm-k">Cuota</span><span class="pm-v mono">${fmtOdds(p.odds)}</span></div>
+      <div><span class="pm-k">EV* / EV</span><span class="pm-v mono ${evClass(evS)}">${fmtEv(evS)}</span></div>
+      <div><span class="pm-k">Proyección</span><span class="pm-v mono">${p.projection ?? '—'}</span></div>
+      <div><span class="pm-k">Prob. final</span><span class="pm-v mono">${fmtPct(p.est_prob_pct)}</span></div>
+    </div>
+
+    ${typeof renderPickQuotes === 'function' ? renderPickQuotes(p) : `<div class="pick-quote-summary">Cuota capturada · ${esc(p.bookmaker)} · ${fmtOdds(p.odds)}</div>`}
+    ${p.rotation_context ? `<div class="rotation-pick-note ${p.rotation_context.needs_review?'uncertain':''}">${p.rotation_context.needs_review?'⚠ Rotación por revisar':'✓ Contexto de disponibilidad'} · ${esc(p.rotation_context.availability_source)}${p.rotation_context.missing_minutes>0?' · '+p.rotation_context.missing_minutes+' min ausentes en la plantilla':''}${p.rotation_context.advisory_note?`<br><b>⚠️ ${esc(p.rotation_context.advisory_note)}</b>`:''}</div>`:''}
+    <details class="pick-details" onclick="event.stopPropagation()"><summary>Probabilidades, muestra y supuestos <span>＋</span></summary>
+    ${p.expected_minutes ? `<div class="decomp-strip mono">
+      <span>⏱ <b>${Number(p.expected_minutes).toFixed(1)} min</b> × <b>${Number(p.rate_per_min || 0).toFixed(2)}/m</b> (${Number(p.rate_per_36 || 0).toFixed(1)}/36)</span>
+      <span>${p.opportunity_signal?.type === '3PA_beta_binomial'
+        ? `🎯 ${p.opportunity_signal.expected_3pa} 3PA × ${p.opportunity_signal.shrunk_3p_pct}%`
+        : (p.opportunity_signal?.type === 'potential_assists'
+          ? `🎯 ${p.opportunity_signal.potential_ast} Pot. AST`
+          : (p.opportunity_signal?.type === 'rebound_chances'
+            ? `🎯 ${p.opportunity_signal.reb_chances} Reb Ch.`
+            : esc(p.opp_stat_label || p.projection_method || '')))}</span>
+    </div>` : ''}
+    ${(p.context_splits && (p.context_splits.home_avg !== null || p.context_splits.away_avg !== null || p.context_splits.h2h_gp > 0)) ? `<div class="splits-strip mono">
+      <span>${p.is_home ? '🏠' : '✈️'} Casa ${p.context_splits.home_avg ?? '—'} (${p.context_splits.home_gp || 0}j) · Visita ${p.context_splits.away_avg ?? '—'} (${p.context_splits.away_gp || 0}j)</span>
+      <span>${p.context_splits.h2h_gp > 0 ? `⚔️ vs ${esc(p.context_splits.h2h_opp)}: <b>${p.context_splits.h2h_avg}</b> (${p.context_splits.h2h_gp}j)` : (p.context_splits.fga_l10 !== null ? `Vol L10: ${p.context_splits.fga_l10} FGA` : '')}</span>
+    </div>` : ''}
+
+    <div style="margin-top:8px;">
+      <div style="display:flex; justify-content:space-between;" class="xs soft">
+        <span>Mercado: <b class="mono">${fmtPct(p.market_prob_pct)}</b></span>
+        <span>Final: <b class="cyan mono">${fmtPct(p.est_prob_pct)}</b></span>
+        <span>Modelo (${Math.round(Number(p.stat_weight || 0) * 100)}%): <b class="mono">${fmtPct(p.stats_prob_pct)}</b></span>
+      </div>
+      <div class="prob-bar-bg">
+        <div class="prob-bar-mkt" style="width:${Math.min(100, Math.max(0, Number(p.market_prob_pct || 0)))}%"></div>
+        <div class="prob-bar-est" style="width:${Math.min(100, Math.max(0, Number(p.est_prob_pct || 0)))}%"></div>
+        <div class="prob-bar-mark" style="left:${Math.min(99, Math.max(1, Number(p.stats_prob_pct || 0)))}%"></div>
+      </div>
+    </div>
+
+    <div style="margin-top:8px;">
+      <div style="display:flex; justify-content:space-between;" class="xs muted mono">
+        <span>[P05 ${fmtEv(p05)}</span><span>0%</span><span>P95 ${fmtEv(p95)}]</span>
+      </div>
+      <div class="ci-track">
+        <div class="ci-range" style="left:${posX(p05)}%; width:${Math.max(2, posX(p95) - posX(p05))}%"></div>
+        <div class="ci-zero" style="left:${posX(0)}%"></div>
+        <div class="ci-dot" style="left:${posX(ev)}%; background:var(--cyan);"></div>
+        <div class="ci-dot" style="left:${posX(evS)}%; background:var(--accent-bright);"></div>
+      </div>
+    </div>
+
+    ${p.recent_hits?.length ? `<div style="margin-top:9px;">
+      ${renderHitSegments(p.recent_hits)}
+      <div class="xs muted mono" style="display:flex; justify-content:space-between; margin-top:3px;">
+        <span>L15: ${p.hits_l15}/${p.games_l15} (${Math.round(p.hit_rate_l15_pct)}%) · Wilson LB ${Math.round(p.wilson_lb_pct)}%</span>
+        <span>${esc(p.b2b_summary || '')}</span>
+      </div>
+    </div>` : ''}
+    </details>
+    <div class="pick-footnote"><span class="xs muted">${p.ensemble_promoted ? 'Ensamble evaluado por mercado' : esc(DIST_LABELS[p.distribution] || p.distribution || '')}</span>${p.prediction_id ? `<button class="copy-id" onclick="event.stopPropagation(); copyPredictionId('${esc(p.prediction_id)}')">Copiar ID papel ↗</button>` : ''}</div>
+    ${warnings.length ? `<div class="xs amber" style="margin-top:6px;">⚠️ ${warnings.map(esc).join(' · ')}</div>` : ''}
+    <div class="bet-card-actions"><span class="xs muted">Tu registro de apuestas</span><button class="btn primary" onclick="event.stopPropagation();openBetFromPick(${idx})">＋ Registrar bet</button></div>
+  </article>`;
+}
+
+function renderPicks() {
+  const now=Date.now();
+  const daySelect=document.getElementById('pick-day');
+  const today=PickSchedule.dayKey(now);
+  const dates=[...new Set(state.picks.filter(p=>PickSchedule.matches(p,'all',now)).map(p=>PickSchedule.dayKey(p.start_time)))].filter(d=>d!==today).sort();
+  daySelect.innerHTML='<option value="today">Hoy · '+today+' · Colombia</option>'+dates.map(d=>'<option value="'+d+'">'+d+' · Colombia</option>').join('')+'<option value="all">Todos los próximos</option>';
+  daySelect.value=state.pickDay;
+  renderKpis();
+  const q = state.pickSearch.trim().toLowerCase();
+  const visible = state.picks.map((p, i) => ({ p, i })).filter(({ p }) => {
+    if (!PickSchedule.matches(p,state.pickDay,now)) return false;
+    const st = p.signal_status || (Number(p.payout?.stake_cop || 0) > 0 ? 'BETTABLE' : (p.needs_review ? 'REVIEW_BLOCKED' : 'PAPER_SIGNAL'));
+    if (state.pickMode === 'alpha' && st === 'REVIEW_BLOCKED') return false;
+    if (state.pickMode === 'bettable' && st !== 'BETTABLE') return false;
+    if (state.pickMode === 'review' && st !== 'REVIEW_BLOCKED') return false;
+    if (q && !`${p.selection || ''} ${p.match_name || ''} ${p.bookmaker || ''}`.toLowerCase().includes(q)) return false;
+    return true;
+  });
+  document.getElementById('picks-meta-line').textContent = state.lastUpdated ? `${visible.length} picks · ${fmtDate(state.lastUpdated)}` : 'Sin snapshot';
+  const grid = document.getElementById('tiers-grid');
+  const scopeEmpty=state.pickDay==='today'?'No quedan picks prepartido para hoy en Colombia. Selecciona otra fecha o «Todos los próximos».':'No hay picks futuros con estos filtros.';
+
+  if (state.pickGroup === 'schedule') {
+    const byMatch = new Map();
+    const sorted = [...visible].sort((a, b) => (Date.parse(a.p.start_time || '') || 9e15) - (Date.parse(b.p.start_time || '') || 9e15));
+    for (const item of sorted) {
+      const mk = item.p.match_key || item.p.match_name || 'Sin partido';
+      if (!byMatch.has(mk)) byMatch.set(mk, { title: item.p.match_name || mk, start: item.p.start_time, items: [] });
+      byMatch.get(mk).items.push(item);
+    }
+    grid.innerHTML = byMatch.size
+      ? [...byMatch.values()].map(grp => `<div class="day-section">
+          <div class="day-header">
+            <h3>🕒 ${esc(fmtDate(grp.start))} · ${esc(grp.title)}</h3>
+            <span class="pill mono">${grp.items.length} picks</span>
+          </div>
+          <div class="slate-grid">${grp.items.map(({ p, i }) => renderPickCard(p, i)).join('')}</div>
+        </div>`).join('')
+      : `<div class="card"><div class="card-body empty">${scopeEmpty}</div></div>`;
+  } else {
+    grid.innerHTML = `<div class="tiers-grid">${TIERS.map(t => {
+      const items = visible.filter(({ p }) => p.tier === t.code);
+      return `<div class="tier-col ${t.cls}">
+        <div class="tier-head"><h3>${t.dot} ${esc(t.label)}</h3><span class="pill ${t.code.toLowerCase()} mono">${items.length}</span></div>
+        ${items.length ? items.map(({ p, i }) => renderPickCard(p, i)).join('') : `<div class="empty">${scopeEmpty}</div>`}
+      </div>`;
+    }).join('')}</div>`;
+  }
+
+  grid.querySelectorAll('[data-pick-idx]').forEach(el => {
+    el.addEventListener('click', () => {
+      const p = state.picks[Number(el.dataset.pickIdx)];
+      if (p) openDetailFromPick(p);
+    });
+  });
+
+  // Combinadas: mostrar reales si existen, o combinadas papel Tier A limpias
+  const activeParlays = (state.parlays.length ? state.parlays : state.paperParlays).filter(par=>par.legs?.length && par.legs.every(p=>PickSchedule.matches(p,state.pickDay,now)));
+  const pc = document.getElementById('parlays-card');
+  if (activeParlays.length) {
+    pc.style.display = 'block';
+    const isPaperOnly = !state.parlays.length;
+    pc.querySelector('h2').textContent = isPaperOnly
+      ? 'Combinadas Sugeridas — Modo Papel (Tier A limpias · Kelly < $500)'
+      : 'Combinadas en evaluación (Solo Tier A apostables · Cuota ≤ 2.50)';
+    document.getElementById('parlays-count').textContent = String(activeParlays.length);
+    document.getElementById('parlays-body').innerHTML = activeParlays.map((par, i) => `
+      <div class="dsec">
+        <div style="display:flex; justify-content:space-between; margin-bottom:7px;">
+          <b>#${i + 1} ${esc(par.bookmaker)}</b>
+          ${par.bettable
+            ? `<span class="pill a mono">${fmtOdds(par.odds)} · ${money(par.payout?.stake_cop)}</span>`
+            : `<span class="pill paper mono">${fmtOdds(par.odds)} · ${Number(par.units || 0).toFixed(2)}u ($${par.kelly_raw_cop || 0})</span>`}
+        </div>
+        ${(par.legs || []).map(l => `<div class="small" style="margin-bottom:3px;">• ${esc(l.selection)} <span class="mono muted">@ ${fmtOdds(l.odds)}</span></div>`).join('')}
+        <div class="xs muted mono" style="margin-top:6px;">Prob. aj. (×0.85): <b class="cyan">${fmtPct(par.est_prob_pct)}</b> (indep. ${fmtPct(par.raw_independent_prob_pct)}) · EV <b class="green">${fmtEv(par.ev_pct)}</b></div>
+      </div>`).join('');
+  } else {
+    pc.style.display = 'none';
+  }
+}
+
+/* ==================== TAB 3: EXPLORADOR ==================== */
+function renderFilters() {
+  const fill = (id, vals, sel, fn) => {
+    const el = document.getElementById(id);
+    const first = el.options[0]?.textContent || 'Todos';
+    el.innerHTML = `<option value="">${esc(first)}</option>` + vals.map(v => `<option value="${esc(v)}" ${v === sel ? 'selected' : ''}>${esc(fn ? fn(v) : v)}</option>`).join('');
+  };
+  fill('f-market', [...new Set(state.rows.map(r => r.market).filter(Boolean))].sort(), state.filters.market, m => MARKET_LABELS[m] || m);
+  fill('f-book', [...new Set(state.rows.flatMap(r => [...r.books]))].sort(), state.filters.book);
+  fill('f-match', [...new Set(state.rows.map(r => r.match).filter(Boolean))].sort(), state.filters.match);
+}
+function setFilter(k, v) { state.filters[k] = v; state.page = 1; applyFilters(); renderTable(); }
+function applyFilters(resetPage = true) {
+  const f = state.filters, q = f.q.trim().toLowerCase();
+  state.filtered = state.rows.filter(r => {
+    if (q && !`${r.match} ${r.player} ${MARKET_LABELS[r.market] || r.market}`.toLowerCase().includes(q)) return false;
+    if (f.market && r.market !== f.market) return false;
+    if (f.book && !r.books.has(f.book)) return false;
+    if (f.match && r.match !== f.match) return false;
+    if (f.picked && !r.pick) return false;
+    if (f.fav && !state.favorites.has(r.key)) return false;
+    return true;
+  });
+  const k = state.sort.key, d = state.sort.dir;
+  state.filtered.sort((a, b) => {
+    const g = r => ({ match: r.match, player: r.player, market: r.market, line: r.line, over: r.bestOver?.odds, under: r.bestUnder?.odds, cons: r.consOver, evOver: r.evOver, evUnder: r.evUnder, books: r.bookCount, pick: r.pick?.tier || '' }[k]);
+    const av = g(a), bv = g(b);
+    if (av == null) return 1; if (bv == null) return -1;
+    return (typeof av === 'string' ? av.localeCompare(String(bv)) : av - bv) * d;
+  });
+  if (resetPage) state.page = 1;
+}
+function renderTable() {
+  const body = document.getElementById('rows-body');
+  const total = state.filtered.length, start = (state.page - 1) * state.pageSize;
+  const pageRows = state.filtered.slice(start, start + state.pageSize);
+  document.getElementById('rows-sub').textContent = `${total} líneas filtradas · ${state.rows.length} totales`;
+  if (!pageRows.length) {
+    body.innerHTML = '<tr><td colspan="12" class="empty">Sin líneas para estos filtros.</td></tr>';
+  } else {
+    body.innerHTML = pageRows.map(r => {
+      const fav = state.favorites.has(r.key);
+      const p = r.pick;
+      return `<tr data-key="${esc(r.key)}">
+        <td><button class="star ${fav ? 'on' : ''}" data-fav="${esc(r.key)}">${fav ? '★' : '☆'}</button></td>
+        <td>${r.isLive ? '<span class="pill b">LIVE</span> ' : ''}<b>${esc(r.match)}</b></td>
+        <td><div style="display:flex; align-items:center; gap:8px;">${renderAvatar(r.player, r.player_id || r.pick?.player_id, 'sm')}<b>${esc(r.player)}</b></div></td>
+        <td>${esc(MARKET_LABELS[r.market] || r.market)}</td>
+        <td class="num mono">${esc(r.lineLabel)}</td>
+        <td class="num mono">${fmtOdds(r.bestOver?.odds)}<div class="xs muted">${esc(r.bestOver?.book || '')}</div></td>
+        <td class="num mono">${fmtOdds(r.bestUnder?.odds)}<div class="xs muted">${esc(r.bestUnder?.book || '')}</div></td>
+        <td class="num mono">${r.consOver === null ? '—' : `${fmtPct(r.consOver * 100)} / ${fmtPct(r.consUnder * 100)}`}</td>
+        <td class="num mono ${evClass(r.evOver)}">${fmtEv(r.evOver)}</td>
+        <td class="num mono ${evClass(r.evUnder)}">${fmtEv(r.evUnder)}</td>
+        <td class="num mono">${r.bookCount}</td>
+        <td>${p ? `<span class="pill ${esc(String(p.tier).toLowerCase())}">${esc(p.tier)}</span>` : '<span class="muted">—</span>'}</td>
+      </tr>`;
+    }).join('');
+  }
+  const pages = Math.max(1, Math.ceil(total / state.pageSize));
+  document.getElementById('pager').innerHTML = `<span>${total ? start + 1 : 0}–${Math.min(total, start + state.pageSize)} de ${total}</span>
+    <span style="display:flex; gap:4px;"><button ${state.page <= 1 ? 'disabled' : ''} onclick="goPage(${state.page - 1})">‹</button><button class="active">${state.page}/${pages}</button><button ${state.page >= pages ? 'disabled' : ''} onclick="goPage(${state.page + 1})">›</button></span>`;
+}
+function goPage(p) { state.page = Math.max(1, Math.min(Math.max(1, Math.ceil(state.filtered.length / state.pageSize)), p)); renderTable(); }
+
+/* ==================== TAB 4 & 5: FUNNEL & VALIDATION ==================== */
+function renderFunnelAndEngine() {
+  const f = state.summary?.funnel;
+  document.getElementById('funnel-tiers').textContent = `A ${state.summary?.tier_a_count || 0} · B ${state.summary?.tier_b_count || 0} · C ${state.summary?.tier_c_count || 0}`;
+  const fb = document.getElementById('funnel-body');
+  if (!f || !(f.stages || []).length) {
+    fb.innerHTML = '<div class="empty">Ejecuta Actualizar para ver el embudo.</div>';
+  } else {
+    fb.innerHTML = f.stages.map(s => `<div class="stage-row">
+      <div class="stage-head"><span>${esc(s.label)}</span><span class="mono">${s.count} · ${Number(s.pct_of_captured || 0).toFixed(1)}%</span></div>
+      <div class="bar-bg"><div class="bar-fill ${s.count === 0 ? 'warn' : ''}" style="width:${Math.max(s.count ? 2 : 0, Math.min(100, Number(s.pct_of_captured || 0)))}%"></div></div>
+    </div>`).join('') + '<div class="xs muted" style="margin:12px 0 6px;">Motivos de descarte</div>' +
+      ((f.reasons || []).map(r => `<div class="reason-item"><span>${esc(r.reason)}</span><b class="mono">${r.count}</b></div>`).join('') || '<div class="xs muted">Ninguno.</div>');
+  }
+
+  const diag = state.summary?.model_diagnostics || {};
+  document.getElementById('engine-diag-body').innerHTML = `<div class="kv">
+    <span class="k">Devigging</span><span class="mono green">${esc(diag.devig_method || 'power')}</span>
+    <span class="k">Shrinkage varianza</span><span class="mono">${esc(diag.std_shrinkage || 'variance-space (k=5)')}</span>
+    <span class="k">Bootstrap</span><span class="mono">${esc(diag.bootstrap_samples ?? 300)} · Min×Tasa · DARKO EWMA · BetaBin 3PT · Gamma-Poisson</span>
+    <span class="k">Contracción EV</span><span class="mono">EV − ${esc(diag.ev_shrinkage_z ?? 0.5)}×SE</span>
+    <span class="k">Bloqueo needs_review</span><span class="mono green">${diag.block_needs_review_stake !== false ? 'ACTIVO ($0 COP)' : 'OFF'}</span>
+    <span class="k">Tiempo de análisis</span><span class="mono">${esc(state.summary?.elapsed_ms ?? '—')} ms</span>
+  </div>`;
+
+  const scraper = state.summary?.scraper || {};
+  const books = Object.entries(scraper).filter(([, v]) => v && typeof v === 'object');
+  document.getElementById('scraper-diag-body').innerHTML = books.length
+    ? books.map(([k, v]) => `<div class="reason-item"><span><b>${esc(k)}</b> · ${v.prop_betoffers || 0} betOffers · live ${v.live_props || 0}</span><b class="mono green">${v.props || 0} props</b></div>`).join('')
+    : '<div class="empty">Sin datos de scraper.</div>';
+}
+
+function renderValidation() {
+  const root = document.getElementById('validation-root');
+  if (state.financialAuthError || !getToken()) {
+    root.innerHTML = `<div class="card"><div class="card-body empty">
+      <div style="font-size:1rem; color:#fff; margin-bottom:8px;">🔒 Endpoints financieros protegidos con API_TOKEN</div>
+      <button class="btn primary" onclick="openTokenModal()">🔑 Configurar API_TOKEN</button>
+    </div></div>`;
+    return;
+  }
+  const v = state.validation || {}, b = state.bankroll || {}, read = v.readiness || {}, targets = v.targets || { clv_total: 150, calibration_total: 250 };
+  const equity = Number(b.current_cop || 0) + Number(b.in_play_cop || 0);
+  const dailyLimit = equity * Number(state.exposure?.limits?.MAX_DAILY_EXPOSURE_PCT || 0.15);
+  const dailyPct = dailyLimit > 0 ? Math.min(100, (Number(b.daily_exposure_cop || 0) / dailyLimit) * 100) : 0;
+
+  root.innerHTML = `
+    <div class="alert-banner ${read.ready_for_real_money ? '' : 'danger'}" style="margin-bottom:14px;">
+      <div><strong>${read.ready_for_real_money ? '✅ EVIDENCIA INICIAL SUFICIENTE' : '🧪 MODO PAPEL OBLIGATORIO'}:</strong> ${esc(read.verdict || '')}</div>
+      <span class="pill cyan mono">${v.closing_lines_stored ?? 0} closing lines</span>
+    </div>
+    <div class="two-col">
+      <div class="card">
+        <div class="card-head"><div><h2>Metas de Validación Estadística</h2></div></div>
+        <div class="card-body">
+          <p class="xs muted">Para evaluar en papel, copia el ID de un pick y registra su conteo final cuando termine el partido.</p>
+          <input id="paper-prediction-id" placeholder="ID de predicción" aria-label="ID de predicción" style="width:100%;margin-bottom:6px">
+          <input id="paper-actual-value" type="number" min="0" step="1" placeholder="Conteo final NBA" aria-label="Conteo final NBA">
+          <button class="btn" onclick="recordPaperResult()">Registrar resultado en papel</button>
+          <p class="xs muted">${esc(v.calibration?.reason || 'Sin resultados prospectivos')}. Jornadas: ${v.calibration?.match_days ?? 0}/14.</p>
+          <div class="kv">
+            <span class="k">Brier modelo / mercado</span><span class="mono">${v.calibration?.brier_model?.toFixed(4) ?? '—'} / ${v.calibration?.brier_market?.toFixed(4) ?? '—'}</span>
+            <span class="k">Log-loss modelo / mercado</span><span class="mono">${v.calibration?.log_loss_model?.toFixed(4) ?? '—'} / ${v.calibration?.log_loss_market?.toFixed(4) ?? '—'}</span>
+          </div>
+          <div class="stage-row"><div class="stage-head"><span>CLV medido</span><span class="mono">${v.clv?.n ?? 0} / ${targets.clv_total}</span></div><div class="bar-bg"><div class="bar-fill" style="width:${read.clv_progress_pct ?? 0}%"></div></div></div>
+          <div class="stage-row"><div class="stage-head"><span>Pronósticos prospectivos evaluados</span><span class="mono">${v.calibration?.n ?? 0} / ${targets.calibration_total}</span></div><div class="bar-bg"><div class="bar-fill" style="width:${read.calibration_progress_pct ?? 0}%"></div></div></div>
+        </div>
+      </div>
+      <div class="card">
+        <div class="card-head"><div><h2>Bankroll &amp; Exposición (Bogotá)</h2></div></div>
+        <div class="card-body">
+          <div class="kv" style="margin-bottom:10px;">
+            <span class="k">Disponible / Pendiente</span><span class="mono green"><b>${money(b.current_cop)}</b> / ${money(b.in_play_cop)}</span>
+            <span class="k">Equity total</span><span class="mono"><b>${money(equity)}</b></span>
+            <span class="k">Ganancia / ROI</span><span class="mono ${evClass(b.total_profit)}">${money(b.total_profit)} (${fmtEv(b.roi_pct)})</span>
+          </div>
+          <div class="stage-row"><div class="stage-head"><span>Exposición diaria</span><span class="mono">${money(b.daily_exposure_cop)} / ${money(dailyLimit)}</span></div><div class="bar-bg"><div class="bar-fill ${dailyPct > 80 ? 'bad' : ''}" style="width:${dailyPct}%"></div></div></div>
+        </div>
+      </div>
+    </div>`;
+}
+
+/* ==================== INSPECTOR ESTADÍSTICO (DRAWER) ==================== */
+async function openDetailFromInsight(it) {
+  const row = state.rows.find(r => r.match_key === it.match_key && normPlayer(r) === normPlayer(it) && r.market === it.market && Number(r.line) === Number(it.line))
+    || { key: '', match_key: it.match_key, match: it.match_name, player: it.player, canonical_player: it.canonical_player, market: it.market, line: it.line, lineLabel: it.line_label, entries: [], bookCount: it.books_count || 1 };
+  const pick = state.picks.find(p => p.match_key === it.match_key && normPlayer(p) === normPlayer(it) && p.market_code === it.market && Number(p.line) === Number(it.line) && (p.side === it.side || !p.side)) || null;
+  await openDetailRow(row, pick, it);
+}
+
+async function openDetailFromPick(p) {
+  const row = state.rows.find(r => r.match_key === p.match_key && normPlayer(r) === normPlayer(p) && r.market === p.market_code && Number(r.line) === Number(p.line))
+    || { key: '', match_key: p.match_key, match: p.match_name, player: p.player, canonical_player: p.canonical_player, market: p.market_code, line: Number(p.line), lineLabel: p.line_label || String(p.line), entries: [], bookCount: 1 };
+  await openDetailRow(row, p, null);
+}
+
+async function openDetailRow(row, pick, insight) {
+  document.getElementById('drawer-backdrop').classList.add('open');
+  const dr = document.getElementById('detail-drawer');
+  dr.classList.add('open'); dr.setAttribute('aria-hidden', 'false');
+  document.getElementById('detail-avatar').innerHTML = renderAvatar(row.player, pick?.player_id || insight?.player_id || row.player_id, 'lg');
+  document.getElementById('detail-title').textContent = row.player;
+  document.getElementById('detail-sub').textContent = `${row.match} · ${MARKET_LABELS[row.market] || row.market} ${row.lineLabel}`;
+  const body = document.getElementById('detail-body');
+  body.innerHTML = '<div class="empty">Cargando análisis estadístico…</div>';
+
+  try {
+    const params = new URLSearchParams({ match_key: row.match_key, market: row.market, line: String(row.line), player: row.canonical_player || row.player });
+    const [history, player] = await Promise.all([
+      fetchJson(`/api/nba/odds-history?${params.toString()}`).catch(() => null),
+      fetchJson(`/api/nba/player/${encodeURIComponent(row.canonical_player || row.player)}`).catch(() => null)
+    ]);
+    renderDetail(row, pick, insight, history, player);
+  } catch (err) {
+    body.innerHTML = `<div class="alert-banner danger">${esc(err.message)}</div>`;
+  }
+}
+
+function closeDetail() {
+  document.getElementById('drawer-backdrop').classList.remove('open');
+  const dr = document.getElementById('detail-drawer');
+  dr.classList.remove('open'); dr.setAttribute('aria-hidden', 'true');
+}
+
+function renderGameLogsSvg(values, line, projection) {
+  if (!values.length) return '';
+  const w = 440, h = 134, padL = 28, padR = 10, padT = 14, padB = 22;
+  const maxVal = Math.max(...values, Number(line) || 0, Number(projection) || 0, 1) * 1.14;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const yOf = v => padT + plotH - (Math.max(0, v) / maxVal) * plotH;
+  const step = plotW / values.length, barW = Math.max(8, step * 0.62);
+  const bars = values.map((v, i) => {
+    const x = padL + i * step + (step - barW) / 2, y = yOf(v), bh = Math.max(2, padT + plotH - y);
+    const fill = v > line ? '#22c55e' : (v < line ? '#ef4444' : '#f59e0b');
+    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="3" fill="${fill}" opacity="0.9"/><text x="${(x + barW / 2).toFixed(1)}" y="${(h - 6).toFixed(1)}" fill="#7688a3" font-size="9" text-anchor="middle">${v}</text>`;
+  }).join('');
+  const lineY = Number.isFinite(line) ? yOf(line) : null;
+  const projY = Number.isFinite(Number(projection)) ? yOf(Number(projection)) : null;
+  return `<svg class="svg-box" viewBox="0 0 ${w} ${h}"><line x1="${padL}" y1="${padT + plotH}" x2="${w - padR}" y2="${padT + plotH}" stroke="#1e2c42"/>${bars}
+    ${lineY !== null ? `<line x1="${padL}" y1="${lineY.toFixed(1)}" x2="${w - padR}" y2="${lineY.toFixed(1)}" stroke="#f59e0b" stroke-width="1.5" stroke-dasharray="4 3"/><text x="${padL + 3}" y="${Math.max(11, lineY - 3).toFixed(1)}" fill="#f59e0b" font-size="9" font-weight="700">Línea ${esc(line)}</text>` : ''}
+    ${projY !== null ? `<line x1="${padL}" y1="${projY.toFixed(1)}" x2="${w - padR}" y2="${projY.toFixed(1)}" stroke="#38bdf8" stroke-width="1.5"/><text x="${w - padR - 2}" y="${Math.max(11, projY - 3).toFixed(1)}" fill="#38bdf8" font-size="9" font-weight="700" text-anchor="end">Proy ${Number(projection).toFixed(1)}</text>` : ''}
+  </svg>`;
+}
+
+function renderDetail(row, pick, insight, history, player) {
+  const body = document.getElementById('detail-body');
+  if (player?.player_id) {
+    document.getElementById('detail-avatar').innerHTML = renderAvatar(row.player, player.player_id, 'lg');
+  }
+  const code = row.market, logs = (player?.game_logs?.[code] || []).slice(-15);
+  const dates = (player?.game_dates || []).slice(-logs.length);
+  const mins = (player?.minutes_logs || []).slice(-logs.length);
+  const opps = (player?.game_opponents || []).slice(-logs.length);
+  const homes = (player?.game_is_home || []).slice(-logs.length);
+  const std = player?.std?.[code], team = player?.team || pick?.team || insight?.team || '';
+  const inj = (state.injuries?.by_team || {})[team] || [];
+  const b2bType = (state.b2b?.team_b2b_type || {})[team] || pick?.b2b_type || 'none';
+  const statLabel = MARKET_LABELS[code] || code;
+
+  const pickHtml = pick ? `<div class="dsec">
+    <h3>Veredicto Cuantitativo</h3>
+    <div class="kv">
+      <span class="k">Selección / Stake</span><span><b>${esc(pick.selection)}</b> · ${pick.bettable !== false && Number(pick.payout?.stake_cop || 0) > 0 ? `<b class="green">${money(pick.payout.stake_cop)}</b>` : '<b class="amber">Bloqueado ($0)</b>'}</span>
+      <span class="k">Distribución / Devig</span><span class="mono">${esc(DIST_LABELS[pick.distribution] || pick.distribution)} · Power</span>
+      <span class="k">Modelo / Mercado / Final</span><span class="mono">${fmtPct(pick.stats_prob_pct)} / ${fmtPct(pick.market_prob_pct)} / <b class="cyan">${fmtPct(pick.est_prob_pct)}</b></span>
+      <span class="k">EV Bruto / EV* Contraído</span><span class="mono ${evClass(pick.ev_shrunk_pct)}">${fmtEv(pick.ev_pct)} / <b>${fmtEv(pick.ev_shrunk_pct)}</b></span>
+      <span class="k">Bootstrap 90% · SE</span><span class="mono">[${fmtEv(pick.edge_p05_pct)}, ${fmtEv(pick.edge_p95_pct)}] · SE ${fmtPct(pick.edge_se_pct)}</span>
+      <span class="k">L15 Hit / Wilson LB</span><span class="mono green">${pick.hits_l15 ?? '—'}/${pick.games_l15 ?? '—'} (${fmtPct(pick.hit_rate_l15_pct)}) · LB ${fmtPct(pick.wilson_lb_pct)}</span>
+    </div>
+  </div>` : (insight ? `<div class="dsec">
+    <h3>Diagnóstico de Tendencia (Sin Pick Quant EV+)</h3>
+    <div class="small soft" style="margin-bottom:8px;">${esc(insight.headline)}</div>
+    <div class="kv">
+      <span class="k">Hit Rate L15 / L10 / L5</span><span class="mono green">${fmtPct(insight.hit_rate_pct)} / ${fmtPct(insight.hit_rate_l10_pct)} / ${fmtPct(insight.hit_rate_l5_pct)}</span>
+      <span class="k">Wilson 90% Lower Bound</span><span class="mono">${fmtPct(insight.wilson_lb_pct)}</span>
+      <span class="k">Cuota / Prob. implícita</span><span class="mono">${fmtOdds(insight.odds)} (${fmtPct(insight.implied_prob_pct)})</span>
+      <span class="k">Por qué no es Pick</span><span class="xs amber">El mercado ya descuenta esta racha o no supera EV/Tier</span>
+    </div>
+  </div>` : '');
+
+  const wfHtml = pick ? `<div class="dsec">
+    <h3>Cascada de Proyección (Waterfall)</h3>
+    ${[
+      ['Base (Temp/L10/L5)', `${pick.base_projection ?? pick.projection}`, 0, true],
+      ['Ajuste Lesiones', fmtEv(pick.injury_bump_pct || 0), Number(pick.injury_bump_pct || 0), false],
+      ['Ajuste Matchup', fmtEv(pick.matchup_adj_pct || 0), Number(pick.matchup_adj_pct || 0), false],
+      ['Ajuste B2B/3in4', fmtEv(pick.b2b_adj_pct || 0), Number(pick.b2b_adj_pct || 0), false],
+      ['Total', fmtEv(pick.total_adjustment_pct || 0), Number(pick.total_adjustment_pct || 0), false]
+    ].map(([l, v, p, n]) => {
+      const col = n ? 'var(--cyan)' : (p > 0 ? 'var(--accent-bright)' : (p < 0 ? 'var(--rose)' : 'var(--muted)'));
+      return `<div class="wf-row"><span class="soft">${esc(l)}</span><div class="wf-bar"><div class="wf-fill" style="width:${n ? 100 : Math.min(100, Math.max(4, Math.abs(p) * 5))}%; background:${col};"></div></div><span class="mono" style="text-align:right; color:${col};">${esc(v)}</span></div>`;
+    }).join('')}
+  </div>` : '';
+
+  body.innerHTML = `
+    ${pickHtml}${wfHtml}
+    ${pick?.expected_minutes ? `<div class="dsec">
+      <h3>Descomposición v4.0 (Minutos × Tasa · Oportunidad)</h3>
+      <div class="kv">
+        <span class="k">Alpha Score / Tamaño</span><span class="mono green"><b>${Number(pick.alpha_score || 0).toFixed(1)}/100</b> · <b>${Number(pick.units || 0).toFixed(2)}u</b> (${fmtPct(pick.kelly_pct)})</span>
+        <span class="k">Minutos × Tasa</span><span class="mono"><b>${Number(pick.expected_minutes).toFixed(1)} min</b> × ${Number(pick.rate_per_min || 0).toFixed(3)}/min (${Number(pick.rate_per_36 || 0).toFixed(1)} / 36m)</span>
+        <span class="k">Método / Perfil rival</span><span class="mono">${esc(pick.projection_method || 'minutes_x_rate')} ${pick.opp_stat_label ? `· ${esc(pick.opp_stat_label)}` : ''}</span>
+        ${pick.opportunity_signal ? `<span class="k">Volumen subyacente</span><span class="mono cyan">${esc(JSON.stringify(pick.opportunity_signal))}</span>` : ''}
+      </div>
+    </div>` : ''}
+    <div class="dsec">
+      <h3>Últimos ${logs.length} Partidos — ${esc(statLabel)}</h3>
+      ${logs.length ? renderGameLogsSvg(logs, row.line, pick?.projection) : '<div class="xs muted">Sin game logs.</div>'}
+      ${mins.length ? `<div class="xs muted" style="margin:10px 0 4px;">Minutos jugados (últimos ${mins.length} partidos · CV ${pick?.minutes_cv !== undefined ? `${Math.round(pick.minutes_cv * 100)}%` : '—'})</div>${renderMinutesSvg(mins, pick?.expected_minutes)}` : ''}
+      ${logs.length ? `<table class="mini-table" style="margin-top:8px;"><thead><tr><th>Fecha</th><th>Rival</th><th class="num">${esc(statLabel)}</th><th class="num">Min</th><th class="num">vs Lín</th></tr></thead><tbody>
+        ${logs.slice().reverse().slice(0, 12).map((v, i) => {
+          const oi = logs.length - 1 - i, diff = v - row.line;
+          const oppTxt = opps[oi] ? `${homes[oi] === true ? 'vs ' : (homes[oi] === false ? '@ ' : '')}${opps[oi]}` : '—';
+          return `<tr><td class="muted mono">${esc(dates[oi] || '—')}</td><td class="xs soft mono">${esc(oppTxt)}</td><td class="num mono"><b>${v}</b></td><td class="num mono muted">${mins[oi] ?? '—'}</td><td class="num mono ${diff > 0 ? 'green' : (diff < 0 ? 'red' : 'amber')}">${diff > 0 ? '+' : ''}${diff.toFixed(1)}</td></tr>`;
+        }).join('')}
+      </tbody></table>` : ''}
+    </div>
+    ${(player?.splits || player?.shooting || player?.tracking) ? `<div class="dsec">
+      <h3>Splits Casa/Visita · H2H · Volumen (0 llamadas extra)</h3>
+      <div class="kv">
+        <span class="k">🏠 Local (${player?.splits?.home?.gp || 0}j)</span><span class="mono">${player?.splits?.home?.[code] ?? '—'} ${esc(statLabel)} · ${player?.splits?.home?.min ?? '—'} min</span>
+        <span class="k">✈️ Visitante (${player?.splits?.away?.gp || 0}j)</span><span class="mono">${player?.splits?.away?.[code] ?? '—'} ${esc(statLabel)} · ${player?.splits?.away?.min ?? '—'} min</span>
+        ${(pick?.opponent && player?.vs_team?.[pick.opponent]) ? `<span class="k">⚔️ H2H vs ${esc(pick.opponent)} (${player.vs_team[pick.opponent].gp}j)</span><span class="mono green"><b>${player.vs_team[pick.opponent][code] ?? '—'}</b> · ${player.vs_team[pick.opponent].min ?? '—'} min</span>` : ''}
+        ${player?.shooting?.fg3a_total ? `<span class="k">Triples temporada</span><span class="mono">${player.shooting.fg3m_total}/${player.shooting.fg3a_total} (${(Number(player.shooting.fg3_pct || 0) * 100).toFixed(1)}%)</span>` : ''}
+        ${player?.tracking?.potential_ast ? `<span class="k">Potential Assists</span><span class="mono cyan">${player.tracking.potential_ast}/j</span>` : ''}
+        ${player?.tracking?.reb_chances ? `<span class="k">Rebound Chances</span><span class="mono cyan">${player.tracking.reb_chances}/j (${Number(player.tracking.reb_chance_pct || 0) <= 1 ? (Number(player.tracking.reb_chance_pct) * 100).toFixed(1) : player.tracking.reb_chance_pct}%)</span>` : ''}
+      </div>
+    </div>` : ''}
+    <div class="dsec">
+      <h3>Contexto &amp; Varianza</h3>
+      <div class="kv">
+        <span class="k">Equipo / Posición</span><span>${esc(team || '—')} · ${esc(player?.position || '—')}</span>
+        <span class="k">Temp / L10 / L5</span><span class="mono">${player?.season?.[code] ?? '—'} / ${player?.l10?.[code] ?? '—'} / ${player?.l5?.[code] ?? '—'}</span>
+        <span class="k">Std empírica (σ²)</span><span class="mono">${std ? `${esc(std.std)} (${esc(std.source)}, n=${esc(std.n)})` : '—'}</span>
+        <span class="k">B2B</span><span>${esc(b2bType === 'none' ? 'Sin B2B' : b2bType)}</span>
+      </div>
+    </div>
+    <div class="dsec">
+      <h3>Cuotas por Casa (${row.bookCount})</h3>
+      <table class="mini-table"><thead><tr><th>Casa</th><th class="num">Más</th><th class="num">Menos</th></tr></thead><tbody>
+        ${(row.entries || []).map(e => `<tr><td>${esc(e.bookmaker)}</td><td class="num mono">${fmtOdds(e.over_odds)}</td><td class="num mono">${fmtOdds(e.under_odds)}</td></tr>`).join('') || '<tr><td colspan="3" class="muted">—</td></tr>'}
+      </tbody></table>
+    </div>
+    <div class="dsec">
+      <h3>Lesiones ${esc(team || '')}</h3>
+      ${inj.length ? inj.slice(0, 8).map(x => `<div class="reason-item"><span>${esc(x.player)}</span><span class="pill ${x.status === 'OUT' ? 'blocked' : 'b'}">${esc(x.status)}</span></div>`).join('') : '<div class="xs muted">Sin bajas reportadas.</div>'}
+    </div>`;
+}
+
+
+function renderMinutesSvg(mins, expMin) {
+  if (!mins.length) return '';
+  const w = 440, h = 84, padL = 26, padR = 10, padT = 10, padB = 18;
+  const maxV = Math.max(...mins, Number(expMin) || 0, 36) * 1.1;
+  const plotW = w - padL - padR, plotH = h - padT - padB;
+  const yOf = v => padT + plotH - (Math.max(0, v) / maxV) * plotH;
+  const step = plotW / mins.length, barW = Math.max(7, step * 0.6);
+  const bars = mins.map((m, i) => {
+    const x = padL + i * step + (step - barW) / 2, y = yOf(m), bh = Math.max(2, padT + plotH - y);
+    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${barW.toFixed(1)}" height="${bh.toFixed(1)}" rx="2.5" fill="#38bdf8" opacity="0.78"/><text x="${(x + barW / 2).toFixed(1)}" y="${(h - 5).toFixed(1)}" fill="#7688a3" font-size="8.5" text-anchor="middle">${Math.round(m)}</text>`;
+  }).join('');
+  const expY = Number(expMin) > 0 ? yOf(Number(expMin)) : null;
+  return `<svg class="svg-box" viewBox="0 0 ${w} ${h}">${bars}
+    ${expY !== null ? `<line x1="${padL}" y1="${expY.toFixed(1)}" x2="${w - padR}" y2="${expY.toFixed(1)}" stroke="#22c55e" stroke-width="1.4" stroke-dasharray="4 3"/><text x="${w - padR - 2}" y="${Math.max(10, expY - 2).toFixed(1)}" fill="#22c55e" font-size="8.5" font-weight="700" text-anchor="end">Min esp. ${Number(expMin).toFixed(1)}</text>` : ''}
+  </svg>`;
+}
+
+function renderCalibrationSvg(bins) {
+  const valid = (bins || []).filter(b => b.n > 0);
+  if (!valid.length) return '<div class="xs muted">Sin suficientes predicciones para curva.</div>';
+  const w = 360, h = 200, padL = 36, padR = 16, padT = 14, padB = 26;
+  const pw = w - padL - padR, ph = h - padT - padB;
+  const xOf = p => padL + (p / 100) * pw;
+  const yOf = p => padT + ph - (p / 100) * ph;
+  const pts = valid.map(b => `${xOf(b.pred_pct).toFixed(1)},${yOf(b.actual_pct).toFixed(1)}`).join(' ');
+  const dots = valid.map(b => `<circle cx="${xOf(b.pred_pct).toFixed(1)}" cy="${yOf(b.actual_pct).toFixed(1)}" r="4.5" fill="#22c55e" stroke="#04160e" stroke-width="1.5"><title>${esc(b.bin)}: Pred ${b.pred_pct}% vs Real ${b.actual_pct}% (n=${b.n})</title></circle>`).join('');
+  return `<svg class="svg-box" viewBox="0 0 ${w} ${h}">
+    <line x1="${padL}" y1="${padT + ph}" x2="${w - padR}" y2="${padT + ph}" stroke="#2b3f5e"/>
+    <line x1="${padL}" y1="${padT}" x2="${padL}" y2="${padT + ph}" stroke="#2b3f5e"/>
+    <line x1="${xOf(0)}" y1="${yOf(0)}" x2="${xOf(100)}" y2="${yOf(100)}" stroke="#7688a3" stroke-dasharray="4 4" stroke-width="1.2"/>
+    <polyline points="${pts}" fill="none" stroke="#38bdf8" stroke-width="2.2"/>
+    ${dots}
+    <text x="${padL + pw / 2}" y="${h - 6}" fill="#7688a3" font-size="9" text-anchor="middle">Probabilidad Predicha (%)</text>
+    <text x="12" y="${padT + ph / 2}" fill="#7688a3" font-size="9" text-anchor="middle" transform="rotate(-90 12 ${padT + ph / 2})">Acierto Real (%)</text>
+  </svg>`;
+}
+
+async function runBacktest() {
+  if (!getToken()) { toast('Configura API_TOKEN para ejecutar el backtest.', 'error'); openTokenModal(); return; }
+  const btn = document.getElementById('bt-run-btn');
+  const box = document.getElementById('backtest-body');
+  btn.disabled = true; btn.textContent = 'Calculando…';
+  box.innerHTML = '<div class="empty">Ejecutando walk-forward sobre game logs de nba_api…</div>';
+  try {
+    const bt = await fetchJson('/api/analytics/backtest?max_players=100');
+    if (!bt || !bt.n_predictions) {
+      box.innerHTML = '<div class="empty">No hay suficientes game logs (≥7 partidos por jugador) para el walk-forward.</div>';
+      return;
+    }
+    const mktRows = Object.entries(bt.by_market || {}).map(([k, v]) => `<tr>
+      <td><b>${esc(MARKET_LABELS[k] || k)}</b></td>
+      <td class="num mono">${v.n}</td>
+      <td class="num mono">${v.brier.toFixed(4)}</td>
+      <td class="num mono">${v.log_loss.toFixed(4)}</td>
+      <td class="num mono">${v.mae.toFixed(2)}</td>
+      <td class="num mono">${v.pred_mean_pct.toFixed(1)}% / ${v.actual_hit_pct.toFixed(1)}%</td>
+    </tr>`).join('');
+    box.innerHTML = `
+      <div class="bt-kpi-row">
+        <div class="dsec"><span class="kpi-label">Predicciones Out-of-Sample</span><span class="kpi-val mono">${bt.n_predictions}</span><span class="xs muted">${bt.players_evaluated} jugadores</span></div>
+        <div class="dsec"><span class="kpi-label">Brier Score (menor = mejor)</span><span class="kpi-val mono ${bt.brier_score < bt.baseline_brier ? 'green' : 'amber'}">${bt.brier_score.toFixed(4)}</span><span class="xs muted">Baseline: ${bt.baseline_brier.toFixed(4)}</span></div>
+        <div class="dsec"><span class="kpi-label">Brier Skill Score</span><span class="kpi-val mono ${bt.brier_skill_pct > 0 ? 'green' : 'red'}">${bt.brier_skill_pct > 0 ? '+' : ''}${bt.brier_skill_pct.toFixed(2)}%</span><span class="xs muted">Mejora sobre climatología</span></div>
+        <div class="dsec"><span class="kpi-label">Log-Loss</span><span class="kpi-val mono ${bt.log_loss < bt.baseline_log_loss ? 'green' : 'amber'}">${bt.log_loss.toFixed(4)}</span><span class="xs muted">Baseline: ${bt.baseline_log_loss.toFixed(4)}</span></div>
+      </div>
+      <div class="two-col">
+        <div>
+          <div class="xs muted" style="margin-bottom:6px;">Desempeño Walk-Forward por Mercado</div>
+          <table class="mini-table">
+            <thead><tr><th>Mercado</th><th class="num">N</th><th class="num">Brier</th><th class="num">LogLoss</th><th class="num">MAE</th><th class="num">Pred / Real</th></tr></thead>
+            <tbody>${mktRows}</tbody>
+          </table>
+        </div>
+        <div>
+          <div class="xs muted" style="margin-bottom:6px;">Curva de Calibración (diagonal = calibración perfecta)</div>
+          ${renderCalibrationSvg(bt.calibration_bins)}
+        </div>
+      </div>`;
+  } catch (err) {
+    box.innerHTML = `<div class="alert-banner danger">${esc(err.message)}</div>`;
+  } finally {
+    btn.disabled = false; btn.textContent = '▶ Ejecutar Backtest';
+  }
+}
+
+/* ==================== REFRESH & EVENTS ==================== */
+async function triggerRefresh(withStats = false) {
+  if (state.refreshing) return;
+  if (!getToken()) { toast('Configura API_TOKEN primero.', 'error'); openTokenModal(); return; }
+  state.refreshing = true; updateApiStatus(true);
+  try {
+    await fetchJson(`/api/nba/refresh?refresh_stats=${withStats ? 'true' : 'false'}`, { method: 'POST' });
+    toast(withStats ? 'Refresh completo (+stats NBA) lanzado…' : 'Actualizando líneas y tendencias…');
+    startRefreshPolling();
+  } catch (err) {
+    state.refreshing = false; updateApiStatus(true);
+    toast(err.status === 401 ? 'Token inválido (401).' : `Error: ${err.message}`, 'error');
+  }
+}
+function startRefreshPolling() {
+  if (state.refreshTimer) return;
+  state.refreshing = true; updateApiStatus(true);
+  state.refreshTimer = setInterval(async () => {
+    try {
+      const st = await fetchJson('/api/nba/refresh/status');
+      if (st) {
+        state.status = st; updateApiStatus(true);
+        if (!st.running) {
+          clearInterval(state.refreshTimer); state.refreshTimer = null; state.refreshing = false; updateApiStatus(true);
+          if (st.last_error) toast(`Refresh con error: ${st.last_error}`, 'error'); else toast('Datos actualizados.');
+          await loadAll({ silent: true });
+        }
+      }
+    } catch (_) {}
+  }, 1500);
+}
+function exportCsv() {
+  const rows = state.filtered.length ? state.filtered : state.rows;
+  const header = ['Partido', 'Jugador', 'Mercado', 'Linea', 'Mas', 'Casa Mas', 'Menos', 'Casa Menos', 'Consenso O%', 'Consenso U%', 'EV O%', 'EV U%', 'Casas', 'Tier'];
+  const csv = [header, ...rows.map(r => [r.match, r.player, MARKET_LABELS[r.market] || r.market, r.lineLabel, r.bestOver?.odds ?? '', r.bestOver?.book ?? '', r.bestUnder?.odds ?? '', r.bestUnder?.book ?? '', r.consOver === null ? '' : (r.consOver * 100).toFixed(2), r.consUnder === null ? '' : (r.consUnder * 100).toFixed(2), r.evOver === null ? '' : r.evOver.toFixed(2), r.evUnder === null ? '' : r.evUnder.toFixed(2), r.bookCount, r.pick?.tier || ''])].map(l => l.map(v => `"${String(v ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' })); a.download = `nba_quant_v331_${new Date().toISOString().slice(0, 10)}.csv`; a.click();
+}
+
+document.getElementById('rows-body').addEventListener('click', ev => {
+  const fav = ev.target.closest('[data-fav]');
+  if (fav) { ev.stopPropagation(); const k = fav.dataset.fav; if (state.favorites.has(k)) state.favorites.delete(k); else state.favorites.add(k); persistFavorites(); renderTable(); return; }
+  const tr = ev.target.closest('tr[data-key]');
+  if (tr) { const row = state.rows.find(r => r.key === tr.dataset.key); if (row) openDetailRow(row, row.pick, null); }
+});
+document.querySelectorAll('th[data-sort]').forEach(th => th.addEventListener('click', () => {
+  const k = th.dataset.sort;
+  state.sort = { key: k, dir: state.sort.key === k ? -state.sort.dir : (['match', 'player', 'market', 'line'].includes(k) ? 1 : -1) };
+  applyFilters(false); renderTable();
+}));
+document.addEventListener('keydown', ev => {
+  if (ev.key === 'Escape') { closeDetail(); closeTokenModal(); }
+  if (ev.key === '/' && document.activeElement.tagName !== 'INPUT') {
+    ev.preventDefault();
+    const inp = document.getElementById(state.activeTab === 'insights' ? 'ins-q' : (state.activeTab === 'picks' ? 'pick-q' : 'q'));
+    if (inp) inp.focus();
+  }
+});
+document.getElementById('api-token-input').addEventListener('keydown', ev => { if (ev.key === 'Enter') saveToken(); });
+setInterval(() => { if (!state.loading && !state.refreshing && !state.status?.running && !document.hidden) loadAll({ silent: true }); }, 30000);
+
+try {
+  const sb = Number(localStorage.getItem('nba_sim_bankroll') || '0');
+  if (sb > 0) {
+    state.simBankroll = sb;
+    const el = document.getElementById('sim-bankroll');
+    if (el) el.value = String(sb);
+  }
+} catch (_) {}
+updateTokenDot();
+loadAll();
+</script>
+<script src="/static/research.js?v=4.2.4-sync"></script>
+<script src="/static/betting.js?v=4.2.4-r3"></script>
+<script src="/static/rotation.js?v=4.2.4-sync"></script>
+<script src="/static/trial.js?v=4.3.0"></script>
+
+<script>setInterval(()=>{if(!document.hidden&&typeof state!=="undefined"){renderPicks();renderSlate();renderInsights();}},15000);</script>
+</body>
+</html>
