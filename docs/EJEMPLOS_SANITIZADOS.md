@@ -121,13 +121,15 @@ Fragmento ilustrativo (sin datos reales ni rutas privadas):
 {
   "artifact_available": true,
   "artifact_matches_current_model": true,
-  "policy_version": "market_selection_policy_v1",
+  "policy_version": "market_selection_policy_v2",
   "summary": {
     "run_id": "ms-<run-id-local>",
     "generated_at_utc": "2026-12-18T00:00:00+00:00",
+    "policy_version": "market_selection_policy_v2",
+    "legacy_policy_version": "market_selection_policy_v1",
     "served_model_fingerprint": "<fingerprint-vigente>",
     "evaluation_code_sha256": "<sha-evaluador>",
-    "policy_definition_sha256": "<sha-politica>",
+    "policy_definition_sha256": "<sha-politica-v2>",
     "source_copy": {
       "kind": "sqlite3_backup_api_consistent_copy",
       "created_at_utc": "2026-12-18T00:00:00+00:00",
@@ -138,13 +140,39 @@ Fragmento ilustrativo (sin datos reales ni rutas privadas):
     "coverage_by_market": {
       "player_points": {
         "canonical_opportunities": 0,
+        "with_m0_two_way_valid_opportunities": 0,
+        "without_m0_two_way_valid_opportunities": 0,
         "m0_two_way_valid_opportunities": 0,
         "confirmed_r8_results": 0,
         "pending_results": 0,
         "excluded_opportunities_total": 0,
+        "base_eligible_opportunities": 0,
+        "non_m0_eligible_opportunities": 0,
         "base_eligible_matches": 0,
-        "base_eligible_match_days": 0
+        "base_eligible_match_days": 0,
+        "canonical_matches": 0,
+        "canonical_match_days": 0,
+        "expanded_coverage": {
+          "resolution_by_m0": {
+            "with_m0": {
+              "resuelta_R8_binaria": 0, "resuelta_R8_void": 0,
+              "resuelta_R8_excluded": 0, "pendiente": 0,
+              "resultado_no_verificado_R8": 0, "excluida_pre_resultado": 0
+            },
+            "without_m0": {
+              "resuelta_R8_binaria": 0, "resuelta_R8_void": 0,
+              "resuelta_R8_excluded": 0, "pendiente": 0,
+              "resultado_no_verificado_R8": 0, "excluida_pre_resultado": 0
+            }
+          },
+          "reconciles": true
+        }
       }
+    },
+    "prior_holdout_consultations": {
+      "ledger_filename": "holdout_ledger_v2.json",
+      "previous_consulted_windows": 0,
+      "legacy_v1_ledger_preserved": true
     },
     "decision_counts": { "evidencia_insuficiente": 8 },
     "markets": [
@@ -155,6 +183,12 @@ Fragmento ilustrativo (sin datos reales ni rutas privadas):
           "label": "Normal truncada en 0 (moment-matched)",
           "primary_family": "truncated_normal",
           "active_weights_wired": false
+        },
+        "non_m0_contrasts": {
+          "status": "evidencia_insuficiente",
+          "m0_required": false,
+          "holdout_consulted": false,
+          "contrasts": {}
         },
         "decision": {
           "status": "evidencia_insuficiente",
@@ -175,6 +209,8 @@ las métricas/metodología en detalles desplegables. Los artefactos completos se
 guardan localmente en `data/market_evaluations/` (ignorados por Git). Una
 evaluación con datos reales puede devolver `evidencia_insuficiente` en todos los
 mercados; en ese caso se conserva el modelo vigente y no se cambia ningún peso.
+El ejemplo usa `market_selection_policy_v2`; el artefacto v1 previo conserva su
+propio hash y no se sobrescribe.
 
 ## Pruebas locales de ejemplo
 

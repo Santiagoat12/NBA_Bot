@@ -60,6 +60,7 @@ def _fixture_db(
     duplicate_row: bool = False,
     served_strong: bool = False,
     no_m0_one_sided: bool = False,
+    one_sided_under: bool = False,
     omit_projection_val: bool = False,
 ) -> tuple[Path, dict]:
     path = tmp_path / "fixture.sqlite"
@@ -180,6 +181,7 @@ def _fixture_db(
             outcome_key = outcome_key_override or json.dumps(
                 [mkey, player_key.lower(), MARKET, float(line)], sort_keys=True, ensure_ascii=False,
             )
+            is_one_sided = bool(no_m0_one_sided or (one_sided_under and side == "under"))
             payload = {
                 "kind": "prop", "player": player, "market": ms.MARKET_LABELS_ES[MARKET],
                 "market_code": MARKET, "side": side, "line": float(line), "line_label": f"{line:g}",
@@ -191,9 +193,9 @@ def _fixture_db(
                 "projection": float(projection), "base_projection": float(projection),
                 "std": float(std), "std_n": 20.0, "expected_minutes": 30.0,
                 "rate_per_min": 0.5, "projection_method": "minutes_x_rate",
-                "stat_weight": 0.8, "market_style": "one_sided" if no_m0_one_sided else "two_way",
-                "devig_method": "unpaired_implied_anchor" if no_m0_one_sided else "power",
-                "market_vig_pct": 0.0 if no_m0_one_sided else 4.0,
+                "stat_weight": 0.8, "market_style": "one_sided" if is_one_sided else "two_way",
+                "devig_method": "unpaired_implied_anchor" if is_one_sided else "power",
+                "market_vig_pct": 0.0 if is_one_sided else 4.0,
                 "distribution": "truncated_normal", "tier": "B",
                 "signal_status": "PAPER_SIGNAL", "needs_review": True, "bettable": False,
                 "issued_at": issued_text, "model_version": config.VERSION,
@@ -213,7 +215,7 @@ def _fixture_db(
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)""",
                 (ident, issued_text, _iso(start), config.VERSION, fp, outcome_key,
                  mkey, player_key, MARKET, side, float(line), "BetPlay", 1.9, float(p_model),
-                 0.5 if not no_m0_one_sided else 0.501, 0.0, 1 if side_y else 0,
+                 0.5 if not is_one_sided else 0.501, 0.0, 1 if side_y else 0,
                  payload_text, snapshots["colombia_raw_provider"][0]),
             )
             if not no_lineage:
@@ -476,6 +478,10 @@ def test_incumbent_retained_when_challengers_do_not_beat_validation(tmp_path):
 def test_identical_inputs_reproduce_decision_and_holdout_reuse_ledger(tmp_path):
     db_path, _ = _fixture_db(tmp_path / "repeat")
     out = tmp_path / "repeat" / "eval"
+    out.mkdir(parents=True, exist_ok=True)
+    legacy_ledger = {"schema_version": "market_selection_holdout_ledger_v1", "consulted": {"v1-window": {"consulted_at": "2026-12-01T00:00:00+00:00"}}}
+    legacy_text = json.dumps(legacy_ledger, sort_keys=True)
+    (out / ms.LEGACY_HOLDOUT_LEDGER_FILENAME).write_text(legacy_text, encoding="utf-8")
     first = _evaluate(db_path, out)
     second = _evaluate(db_path, out)
     entry1 = first["markets"][MARKET]
@@ -494,12 +500,21 @@ def test_identical_inputs_reproduce_decision_and_holdout_reuse_ledger(tmp_path):
     assert third["markets"][MARKET]["decision"]["status"] == entry1["decision"]["status"]
     assert third["markets"][MARKET]["decision"]["candidate_id"] == entry1["decision"]["candidate_id"]
     assert third["run_id"] == first["run_id"]
-    ledger = json.loads((out / "holdout_ledger.json").read_text(encoding="utf-8"))
+    ledger = json.loads((out / ms.HOLDOUT_LEDGER_FILENAME).read_text(encoding="utf-8"))
     assert ledger["schema_version"] == ms.LEDGER_SCHEMA_VERSION
     assert ledger["consulted"]
-    proposals = json.loads((out / "promotion_proposals.json").read_text(encoding="utf-8"))
+    proposals = json.loads((out / ms.PROMOTION_REGISTRY_FILENAME).read_text(encoding="utf-8"))
     assert proposals["proposals"]
     assert all(p["status"] in ("pending_confirmation", "ready_for_separate_promotion") for p in proposals["proposals"])
+    assert first["identity"]["policy_version"] == ms.POLICY_VERSION == "market_selection_policy_v2"
+    assert first["identity"]["policy_definition_sha256"] == ms.policy_definition_sha256()
+    assert first["identity"]["policy_definition_sha256"] != ms.LEGACY_POLICY_DEFINITION_SHA256
+    assert first["policy"]["policy_lineage"]["supersedes"] == ms.LEGACY_POLICY_VERSION
+    # v1 ledger preserved verbatim and not reused as v2 ledger.
+    assert (out / ms.LEGACY_HOLDOUT_LEDGER_FILENAME).read_text(encoding="utf-8") == legacy_text
+    assert second["summary"]["prior_holdout_consultations"]["legacy_v1_ledger_present"] is True
+    assert second["summary"]["prior_holdout_consultations"]["legacy_v1_consulted_windows"] == 1
+    assert second["summary"]["prior_holdout_consultations"]["previous_consulted_windows"] >= 1
 
 
 def test_evaluating_candidates_does_not_change_model_weights_trial_bets_or_db(tmp_path):
@@ -703,6 +718,93 @@ def test_coverage_by_market_units_and_consistent_copy_metadata(tmp_path):
     for market in ms.MARKETS:
         c = summary["coverage_by_market"][market]
         assert c["confirmed_r8_results"] <= c["m0_two_way_valid_opportunities"] <= c["canonical_opportunities"]
+
+
+def test_v2_separates_non_m0_contrasts_from_m0_intersection(tmp_path):
+    db_path, _ = _fixture_db(tmp_path / "mixed_m0", one_sided_under=True)
+    art = _evaluate(db_path, tmp_path / "mixed_m0" / "eval")
+    market = art["markets"][MARKET]
+    cov = art["summary"]["coverage_by_market"][MARKET]
+    exp = cov["expanded_coverage"]
+    assert cov["canonical_opportunities"] == 40
+    assert cov["with_m0_two_way_valid_opportunities"] == 20
+    assert cov["without_m0_two_way_valid_opportunities"] == 20
+    assert cov["base_eligible_opportunities"] == 20
+    assert cov["non_m0_eligible_opportunities"] == 40
+    assert exp["reconciles"] is True
+    assert exp["resolution_by_m0"]["with_m0"]["resuelta_R8_binaria"] == 20
+    assert exp["resolution_by_m0"]["without_m0"]["resuelta_R8_binaria"] == 20
+    assert exp["resolution_totals"]["resuelta_R8_binaria"] == 40
+    assert exp["pending_causes_totals"] == {"error": 0, "discrepancia": 0, "ausencia_evidencia": 0, "otra_causa": 0}
+    nm = market["non_m0_contrasts"]
+    assert nm["status"] == "contrastes_sin_m0_disponibles"
+    assert nm["holdout_consulted"] is False
+    assert nm["counts"]["eligible_rows"] == 40
+    assert nm["counts"]["eligible_with_m0"] == 20
+    assert nm["counts"]["eligible_without_m0"] == 20
+    assert nm["counts"]["resolved_rows"] == 40
+    assert nm["counts"]["resolved_without_m0"] == 20
+    assert nm["counts"]["validation_resolved_rows"] == 8
+    # Platt calibration and component contrasts use all validation rows (with and without M0).
+    assert nm["contrasts"]["served_vs_platt"]["paired_n"] == 8
+    assert nm["contrasts"]["served_vs_current_stat"]["paired_n"] == 8
+    assert nm["contrasts"]["served_vs_platt"]["m0_required_for_this_contrast"] is False
+    # Raw distribution alternatives are compared against current_stat on all validation rows.
+    for cid in ("poisson", "negative_binomial", "gamma_poisson"):
+        block = nm["contrasts"][f"raw_{cid}_vs_current_stat"]
+        assert block["paired_n"] == 8, cid
+        assert block["m0_required_for_this_contrast"] is False
+        assert block["used_for_final_promotion"] is False
+    assert "raw_normal_vs_current_stat" not in nm["contrasts"]  # alias of served Normal truncada
+    # Decision path remains on the M0-valid intersection (20 rows).
+    assert market["eligibility"]["base_eligible_rows"] == 20
+    assert market["eligibility"]["resolved_rows"] == 20
+    assert market["decision"]["status"] in ms.STATUS_LABELS
+
+
+def test_v2_zero_m0_population_reports_non_m0_contrasts_without_promoting(tmp_path):
+    db_path, _ = _fixture_db(tmp_path / "zero_m0", no_m0_one_sided=True)
+    art = _evaluate(db_path, tmp_path / "zero_m0" / "eval")
+    market = art["markets"][MARKET]
+    cov = art["summary"]["coverage_by_market"][MARKET]
+    exp = cov["expanded_coverage"]
+    assert cov["canonical_opportunities"] == 40
+    assert cov["with_m0_two_way_valid_opportunities"] == 0
+    assert cov["without_m0_two_way_valid_opportunities"] == 40
+    assert cov["base_eligible_opportunities"] == 0
+    assert cov["non_m0_eligible_opportunities"] == 40
+    assert cov["confirmed_r8_results"] == 0  # legacy field on M0 base
+    assert exp["reconciles"] is True
+    assert exp["resolution_by_m0"]["with_m0"]["resuelta_R8_binaria"] == 0
+    assert exp["resolution_by_m0"]["without_m0"]["resuelta_R8_binaria"] == 40
+    assert exp["resolution_totals"]["resuelta_R8_binaria"] == 40
+    # The non-M0 contrast is evaluated rather than hidden by the M0 filter.
+    nm = market["non_m0_contrasts"]
+    assert nm["status"] == "contrastes_sin_m0_disponibles"
+    assert nm["counts"]["eligible_rows"] == 40
+    assert nm["counts"]["resolved_rows"] == 40
+    assert nm["counts"]["resolved_without_m0"] == 40
+    assert nm["contrasts"]["served_vs_platt"]["paired_n"] == 8
+    assert nm["contrasts"]["raw_poisson_vs_current_stat"]["paired_n"] == 8
+    assert nm["walk_forward_platt_fits"]
+    assert nm["holdout_consulted"] is False
+    # No M0/final-blend population => no promotion decision; incumbent retained.
+    assert market["decision"]["status"] == "evidencia_insuficiente"
+    assert market["decision"]["incumbent_retained"] is True
+    assert market["decision"]["promotion_eligible"] is False
+    assert market["holdout_state"]["consulted"] is False
+
+
+def test_v2_non_m0_contrasts_do_not_fabricate_metrics_without_three_blocks(tmp_path):
+    db_path, _ = _fixture_db(tmp_path / "few_days", days=2, no_m0_one_sided=True)
+    art = _evaluate(db_path, tmp_path / "few_days" / "eval")
+    market = art["markets"][MARKET]
+    nm = market["non_m0_contrasts"]
+    assert nm["status"] == "evidencia_insuficiente"
+    assert nm["contrasts"] == {}
+    assert nm["missing"]
+    assert market["decision"]["status"] == "evidencia_insuficiente"
+    assert market["decision"]["incumbent_retained"] is True
 
 
 def test_candidate_conditional_metrics_use_conditional_space_and_push_flagged():

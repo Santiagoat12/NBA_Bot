@@ -26,6 +26,7 @@ Core principles
 from __future__ import annotations
 
 import argparse
+import copy
 import hashlib
 import json
 import math
@@ -68,9 +69,14 @@ from storage.lineage_provenance import (  # noqa: E402
 )
 from utils.model_identity import model_fingerprint  # noqa: E402
 
-POLICY_VERSION = "market_selection_policy_v1"
-ARTIFACT_SCHEMA_VERSION = "market_selection_artifact_v1"
-LEDGER_SCHEMA_VERSION = "market_selection_holdout_ledger_v1"
+POLICY_VERSION = "market_selection_policy_v2"
+LEGACY_POLICY_VERSION = "market_selection_policy_v1"
+LEGACY_POLICY_DEFINITION_SHA256 = "c39e706fdfb195f465faba19bc3a59b1947089134f3f3925c07c42c978e23dc7"
+ARTIFACT_SCHEMA_VERSION = "market_selection_artifact_v2"
+LEDGER_SCHEMA_VERSION = "market_selection_holdout_ledger_v2"
+HOLDOUT_LEDGER_FILENAME = "holdout_ledger_v2.json"
+PROMOTION_REGISTRY_FILENAME = "promotion_proposals_v2.json"
+LEGACY_HOLDOUT_LEDGER_FILENAME = "holdout_ledger.json"
 
 MARKETS: Tuple[str, ...] = (
     "player_points",
@@ -442,14 +448,71 @@ def selection_policy() -> Dict[str, Any]:
             "pasa a holdout el mejor que cumpla superioridad Brier (IC95% < 0) y seguridad (LogLoss/ECE). "
             "La calibración Platt usa ajuste walk-forward en validación y reajuste solo con train+val antes del holdout."
         ),
+        "policy_lineage": {
+            "supersedes": LEGACY_POLICY_VERSION,
+            "legacy_policy_definition_sha256": LEGACY_POLICY_DEFINITION_SHA256,
+            "change_summary": (
+                "v2 corrige el acoplamiento de poblaciones de v1: las comparaciones que no requieren M0 "
+                "(calibración Platt sobre p_model, vigente vs componente estadístico y distribuciones crudas vs "
+                "componente estadístico del vigente) se evalúan sobre oportunidades elegibles con resultado sin "
+                "exigir M0; las comparaciones con M0 y los challengers de distribución mezclados para producción "
+                "se restringen a la intersección con M0 válido de dos lados. Añade tabla de cobertura cruzada "
+                "resolución x M0 y usa ledger/registro v2 separados para no sobrescribir artefactos v1."
+            ),
+        },
+        "comparison_populations": {
+            "sin_requisito_m0": {
+                "definition": (
+                    "Oportunidades canónicas diagnostic/prospective del fingerprint vigente que pasan emisión "
+                    "prepartido, payload congelado íntegro, incumbente válido, lado/línea, linaje pre-emisión y "
+                    "verificación de resultado (las pendientes se reportan; las WON/LOST R8 se usan para métricas "
+                    "en validation). No exige M0."
+                ),
+                "participants": [
+                    "served (predictions.p_model)",
+                    "current_stat (componente estadístico registrado en payload)",
+                    "raw_distribution_candidates (Poisson/NB/Normal/Gamma-Poisson sin mezcla de mercado)",
+                    "platt (calibración de p_model con ajuste previo walk-forward)",
+                ],
+                "contrasts": [
+                    "platt - served",
+                    "current_stat - served",
+                    "raw_distribution - current_stat (misma población emparejada por contraste)",
+                ],
+                "m0_required": False,
+                "holdout": "No se consulta holdout para estos contrastes de desarrollo/validación.",
+            },
+            "con_requisito_m0": {
+                "definition": (
+                    "Intersección de la población elegible anterior con M0 Power no-vig de dos lados registrado al "
+                    "emitir. Cada contraste empareja a todos sus participantes sobre exactamente las mismas filas."
+                ),
+                "participants": [
+                    "served", "m0", "current_stat",
+                    "blended_distribution_challengers (misma mezcla log-odds con M0 y stat_weight congelado)",
+                    "platt",
+                ],
+                "m0_required": True,
+                "reason": (
+                    "M0 es la referencia de mercado; los challengers de distribución que aspiran a producción se "
+                    "definen mezclados con M0 usando el stat_weight congelado y por tanto no son construibles sin M0."
+                ),
+            },
+        },
         "comparison_procedure": (
-            "Población emparejada por mercado y split; cada fila requiere vigente y candidato disponibles; "
-            "se reportan cobertura y pérdidas. Bootstrap de diferencias pareadas remuestreando partidos completos "
-            "(match_key), semilla fija y número de remuestreos registrado."
+            "Dos contrastes separados con la misma población para todos los participantes de cada contraste: "
+            "(a) sin requisito M0 sobre oportunidades elegibles con resultado (comparaciones de calibración y "
+            "componentes/distribuciones crudas); (b) con M0 sobre la intersección con M0 válido (referencia M0 y "
+            "challengers finales mezclados para la decisión de promoción). Cada fila emparejada requiere ambos "
+            "participantes disponibles; se reportan cobertura, pérdidas e intersección. Bootstrap de diferencias "
+            "pareadas remuestreando partidos completos (match_key), semilla fija y número de remuestreos registrado."
         ),
         "dependence": (
             "Las observaciones del mismo partido comparten ritmo, lesiones y resultado; el bootstrap agrupa por match_key. "
-            "Los días de partido definen los bloques cronológicos y se reportan partidos/jornadas/jugadores independientes."
+            "Los días de partido definen los bloques cronológicos y se reportan partidos/jornadas/jugadores independientes. "
+            "La dependencia residual entre jornadas (equipos en back-to-back, forma temporal, misma temporada) no se "
+            "elimina con el bootstrap por partido; los bloques cronológicos y la validación walk-forward de Platt "
+            "mitigan fuga temporal, pero los IC no modelan correlación serial entre jornadas."
         ),
         "multiplicity_control": (
             "Secuencia: selección de un solo challenger con validación (sin mirar holdout) y, si pasa, una única prueba "
@@ -466,12 +529,27 @@ def selection_policy() -> Dict[str, Any]:
             "minimum_days_for_three_blocks": 3,
         },
         "sufficiency": (
-            "No se usa un mínimo fijo como garantía. Se exige: población elegible con linaje congelado y M0 de dos lados; "
-            "tres bloques cronológicos; train con resultados R8 verificados; validación con al menos 2 clusters de partido "
-            "para poder calcular incertidumbre; holdout solo se consulta cuando tiene resultados R8 y >=2 clusters; "
-            "si no hay resultados o los IC no son calculables se responde evidencia_insuficiente. "
-            f"Platt solo se ajusta con >= {CALIBRATION_MIN_FIT_ROWS} filas y ambas clases (guardarraíl de estabilidad, no garantía)."
+            "No se usa un mínimo fijo como garantía ni se trata 'tres bloques' como suficiencia por sí sola. "
+            "Para contraste sin M0 se exige población elegible con linaje congelado, tres bloques cronológicos y "
+            "resultados R8 WON/LOST en train/validación; Platt además exige entradas válidas, >= "
+            f"{CALIBRATION_MIN_FIT_ROWS} filas de ajuste con ambas clases y ajuste estrictamente anterior a cada día "
+            "de validación/holdout. Para contraste con M0 y decisión de promoción se exige además intersección con M0 "
+            "de dos lados, train con resultados R8, validación con >=2 clusters de partido y holdout solo se consulta "
+            "cuando tiene resultados R8 y >=2 clusters emparejados; si falta algo o los IC no son calculables se "
+            "responde evidencia_insuficiente. La ausencia de M0 no exime de estos requisitos a Platt."
         ),
+        "unresolved_coverage_categories": (
+            "resuelta_R8_binaria (WON/LOST verificados), pendiente (sin resultado R8 final), "
+            "resuelta_R8_otras (VOID/EXCLUDED verificados), resultado_no_verificado_R8 (resultado registrado sin "
+            "evidencia R8 válida) y excluida_pre_resultado (timing/payload/incumbente/lado-línea/linaje). "
+            "Las causas de pendiente son excluyentes: error, discrepancia, ausencia_evidencia, otra_causa."
+        ),
+        "holdout_ledger": {
+            "filename": HOLDOUT_LEDGER_FILENAME,
+            "legacy_v1_filename": LEGACY_HOLDOUT_LEDGER_FILENAME,
+            "legacy_v1_preserved": True,
+            "note": "v2 usa un ledger separado; el ledger v1 existente no se sobrescribe ni se reutiliza como ventana v2.",
+        },
         "degradation_policy": (
             "Si validación no muestra un challenger elegible se conserva el vigente. Si el holdout no confirma Brier o "
             "degrada LogLoss/ECE se conserva el vigente. Resultados contradictorios nunca promueven. "
@@ -1188,6 +1266,257 @@ def _market_challengers(
     return challengers, aliases
 
 
+def _pending_cause_for_row(
+    row: Mapping[str, Any],
+    result_games: Mapping[str, Mapping[str, Any]],
+) -> Tuple[str, str]:
+    """Clasifica una oportunidad pendiente en causa primaria excluyente."""
+    match_key = str(row.get("match_key") or "")
+    rg = result_games.get(match_key)
+    if rg is None:
+        return "ausencia_evidencia", "sin_resultado_registrado_ni_evidencia_R8"
+    state = str(rg.get("state") or "").strip().lower()
+    reason = str(rg.get("reason") or "").strip()
+    low = reason.lower()
+    if state == "review":
+        return "discrepancia", reason[:240] or "result_games_en_review"
+    if any(tok in low for tok in ("no coincide", "contradic", "discrepan", "review")):
+        return "discrepancia", reason[:240]
+    if any(tok in low for tok in (
+        "error", "exception", "timeout", "unavailable", "fallo", "failed", "http", "connection",
+    )):
+        return "error", reason[:240] or "error_consulta_proveedor"
+    if any(tok in low for tok in (
+        "falta", "sin evidencia", "sin resultado", "pendiente", "not_final", "no final",
+        "aun no", "aún no", "no confirm", "proveedor", "incompleto",
+    )):
+        return "ausencia_evidencia", reason[:240] or "evidencia_final_ausente"
+    if state == "confirmed":
+        return "otra_causa", reason[:240] or "resultado_confirmado_no_aplicado"
+    return "otra_causa", reason[:240] or f"result_games_estado_{state or 'desconocido'}"
+
+
+def _event_state_at_cutoff(start_time: Any, now_dt: datetime) -> str:
+    start_dt = _parse_ts(start_time)
+    if start_dt is None:
+        return "estado_desconocido"
+    return "prepartido_al_corte" if start_dt > now_dt else "iniciado_o_posterior_sin_resultado_al_corte"
+
+
+def _paired_contrast(
+    rows: Sequence[Mapping[str, Any]],
+    *,
+    candidate_id: str,
+    reference_id: str,
+    value_fn,
+    space: str,
+    population_n: int,
+    bootstrap_samples: int,
+    seed: int,
+    n_bins: int,
+) -> Dict[str, Any]:
+    pairs: List[Tuple[Mapping[str, Any], float, float]] = []
+    for r in rows:
+        cand = _prob(value_fn(r, candidate_id))
+        ref = _prob(value_fn(r, reference_id))
+        if cand is not None and ref is not None and r.get("y") in (0, 1, 0.0, 1.0):
+            pairs.append((r, cand, ref))
+    block: Dict[str, Any] = {
+        "candidate_id": candidate_id,
+        "reference_id": reference_id,
+        "candidate_label": CANDIDATE_LABELS.get(candidate_id, candidate_id),
+        "reference_label": CANDIDATE_LABELS.get(reference_id, reference_id),
+        "space": space,
+        "probability_space": PROBABILITY_SPACE,
+        "m0_required_for_this_contrast": False,
+        "used_for_final_promotion": False,
+        "population_rows": population_n,
+        "paired_n": len(pairs),
+        "paired_clusters": len({str(r.get("match_key") or "") for r, _, _ in pairs if r.get("match_key")}),
+        "coverage_pct": round(len(pairs) / population_n * 100.0, 2) if population_n else 0.0,
+        "paired_differences": None,
+        "candidate_metrics": None,
+        "reference_metrics": None,
+        "reason": None,
+    }
+    if not pairs:
+        block["reason"] = "sin_filas_emparejadas_en_validacion"
+        return block
+    comp_rows = [
+        {
+            "match_key": r.get("match_key"),
+            "match_day": r.get("match_day"),
+            "y": float(r.get("y")),
+            "probs": {"candidate": cand, "reference": ref},
+        }
+        for r, cand, ref in pairs
+    ]
+    diff = paired_loss_differences(
+        comp_rows,
+        candidate_key="candidate",
+        incumbent_key="reference",
+        bootstrap_samples=bootstrap_samples,
+        seed=seed,
+        confidence_levels=(VALIDATION_CONFIDENCE,),
+    )
+    block["paired_differences"] = diff
+    block["candidate_metrics"] = probability_metrics(
+        [cand for _, cand, _ in pairs], [float(r["y"]) for r, _, _ in pairs], n_bins=n_bins
+    )
+    block["reference_metrics"] = probability_metrics(
+        [ref for _, _, ref in pairs], [float(r["y"]) for r, _, _ in pairs], n_bins=n_bins
+    )
+    return block
+
+
+def _evaluate_non_m0_contrasts(
+    market: str,
+    eligible_rows: Sequence[Mapping[str, Any]],
+    *,
+    bootstrap_samples: int,
+    seed: int,
+    n_bins: int,
+) -> Dict[str, Any]:
+    """Contraste de desarrollo/validación sin requisito M0 (policy v2).
+
+    Todas las filas elegibles (con o sin M0) se dividen cronológicamente por
+    jornada. Las métricas de este bloque usan solo validación; el holdout no se
+    consulta. Platt exige ajuste previo con >= CALIBRATION_MIN_FIT_ROWS filas y
+    ambas clases. Las distribuciones crudas se comparan contra el componente
+    estadístico del vigente (misma población emparejada), no contra M0.
+    """
+    rows = []
+    for r in eligible_rows:
+        local = dict(r)
+        local["m0_valid"] = bool(r.get("m0_valid"))
+        rows.append(local)
+    days = sorted({str(r.get("match_day")) for r in rows if r.get("match_day")})
+    split_days = _split_days(days)
+    has_three_blocks = bool(split_days["train"] and split_days["val"] and split_days["holdout"])
+    day_to_split = {day: name for name, values in split_days.items() for day in values}
+    for r in rows:
+        r["split"] = day_to_split.get(str(r.get("match_day") or ""), "unsplit")
+    resolved = [r for r in rows if r.get("status") == "resolved"]
+    counts = {
+        "eligible_rows": len(rows),
+        "eligible_with_m0": sum(1 for r in rows if r.get("m0_valid")),
+        "eligible_without_m0": sum(1 for r in rows if not r.get("m0_valid")),
+        "resolved_rows": len(resolved),
+        "resolved_with_m0": sum(1 for r in resolved if r.get("m0_valid")),
+        "resolved_without_m0": sum(1 for r in resolved if not r.get("m0_valid")),
+        "train_resolved_rows": sum(1 for r in resolved if r.get("split") == "train"),
+        "validation_resolved_rows": sum(1 for r in resolved if r.get("split") == "val"),
+        "holdout_resolved_rows": sum(1 for r in resolved if r.get("split") == "holdout"),
+        "validation_clusters": len({
+            str(r.get("match_key") or "") for r in resolved if r.get("split") == "val" and r.get("match_key")
+        }),
+        "match_days": len(days),
+    }
+    out: Dict[str, Any] = {
+        "population": "eligible_sin_requisito_m0",
+        "m0_required": False,
+        "holdout_consulted": False,
+        "units": "oportunidades canónicas diagnostic/prospective del fingerprint vigente",
+        "counts": counts,
+        "time_cuts": {
+            "all_days": days,
+            **{name: {"days": list(split_days[name])} for name in ("train", "val", "holdout")},
+        },
+        "split_method": "chronological_match_day_blocks_60_20_20",
+        "aliases": {},
+        "walk_forward_platt_fits": [],
+        "contrasts": {},
+        "status": "evidencia_insuficiente",
+        "missing": [],
+        "note": (
+            "Contrastes sin M0 para calibración/componentes/distribuciones crudas. No sustituyen la confirmación "
+            "de un challenger final mezclado con M0; el holdout reservado no se consulta en este bloque."
+        ),
+    }
+    if not has_three_blocks:
+        out["missing"].append(
+            f"Jornadas elegibles suficientes para separar train/val/holdout (hay {len(days)} jornada(s); "
+            "se requieren al menos 3 bloques cronológicos)."
+        )
+        return out
+    train_res = [r for r in resolved if r.get("split") == "train"]
+    val_res = [r for r in resolved if r.get("split") == "val"]
+    if not train_res or not val_res:
+        out["missing"].append(
+            "Resultados R8 verificados WON/LOST en train y validación para contrastes sin M0."
+        )
+        return out
+    families = sorted({str(r.get("distribution")) for r in rows if r.get("distribution")})
+    raw_challengers, raw_aliases = _market_challengers(families, has_platt=False)
+    out["aliases"] = dict(raw_aliases)
+    # Platt walk-forward: train + días de validación estrictamente anteriores al día evaluado.
+    val_days = sorted({str(r["match_day"]) for r in val_res if r.get("match_day")})
+    platt_by_id: Dict[str, float] = {}
+    for day in val_days:
+        fit_rows = [
+            r for r in resolved
+            if r.get("split") == "train"
+            or (r.get("split") == "val" and str(r.get("match_day") or "") < day)
+        ]
+        if fit_rows:
+            fit = fit_platt_calibrator(fit_rows, selection_split="val")
+        else:
+            fit = {
+                "available": False, "reason": "no_prior_rows", "selection_split": "val",
+                "n_fit": 0, "method": "platt_logistic_l2_v1",
+            }
+        out["walk_forward_platt_fits"].append({"day": day, **fit})
+        if fit.get("available"):
+            for r in val_res:
+                if r.get("match_day") == day:
+                    p_cal = apply_platt(fit, float(r["p_model"]))
+                    if p_cal is not None:
+                        platt_by_id[str(r.get("id"))] = p_cal
+
+    def final_value(r: Mapping[str, Any], key: str) -> Optional[float]:
+        if key == "served":
+            return _prob(r.get("p_model"))
+        if key == "current_stat":
+            return _prob(r.get("p_stat_component"))
+        if key == "platt":
+            return platt_by_id.get(str(r.get("id")))
+        return None
+
+    def raw_value(r: Mapping[str, Any], key: str) -> Optional[float]:
+        if key == "current_stat":
+            return _prob(r.get("p_stat_component"))
+        return _prob((r.get("raw_probs") or {}).get(key))
+
+    population_n = len(val_res)
+    out["contrasts"]["served_vs_current_stat"] = _paired_contrast(
+        val_res,
+        candidate_id="current_stat", reference_id="served",
+        value_fn=final_value, space="final_condicional_no_push_sin_m0",
+        population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
+    )
+    out["contrasts"]["served_vs_platt"] = _paired_contrast(
+        val_res,
+        candidate_id="platt", reference_id="served",
+        value_fn=final_value, space="final_condicional_no_push_calibracion_sin_m0",
+        population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
+    )
+    for cid in raw_challengers:
+        out["contrasts"][f"raw_{cid}_vs_current_stat"] = _paired_contrast(
+            val_res,
+            candidate_id=cid, reference_id="current_stat",
+            value_fn=raw_value, space="componente_estadistico_crudo_sin_mezcla_m0",
+            population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
+        )
+    any_pairs = any((block.get("paired_n") or 0) > 0 for block in out["contrasts"].values())
+    if any_pairs:
+        out["status"] = "contrastes_sin_m0_disponibles"
+    else:
+        out["missing"].append(
+            "Filas emparejadas con resultado en validación para contrastes sin M0 (componente estadístico/Platt)."
+        )
+    return out
+
+
 def _empty_decision(
     market: str,
     status_code: str,
@@ -1780,7 +2109,7 @@ def _evaluate_market(
         }
         for r in sorted(holdout_resolved, key=lambda x: str(x["id"]))
     ])
-    ledger_path = output_dir / "holdout_ledger.json"
+    ledger_path = output_dir / HOLDOUT_LEDGER_FILENAME
     ledger = _load_json_file(ledger_path, default={"schema_version": LEDGER_SCHEMA_VERSION, "consulted": {}})
     if not isinstance(ledger.get("consulted"), dict):
         ledger = {"schema_version": LEDGER_SCHEMA_VERSION, "consulted": {}}
@@ -2125,10 +2454,10 @@ def _write_json_atomic(path: Path, payload: Any) -> None:
 def _upsert_promotion_registry(output_dir: Path, proposal: Mapping[str, Any], *, market: str, created_at: str) -> None:
     if not proposal or proposal.get("status") == "none":
         return
-    path = output_dir / "promotion_proposals.json"
-    registry = _load_json_file(path, default={"schema_version": "market_selection_promotion_registry_v1", "proposals": []})
+    path = output_dir / PROMOTION_REGISTRY_FILENAME
+    registry = _load_json_file(path, default={"schema_version": "market_selection_promotion_registry_v2", "proposals": []})
     if not isinstance(registry.get("proposals"), list):
-        registry = {"schema_version": "market_selection_promotion_registry_v1", "proposals": []}
+        registry = {"schema_version": "market_selection_promotion_registry_v2", "proposals": []}
     proposal_id = str(proposal.get("proposal_id") or "")
     if not proposal_id:
         return
@@ -2381,16 +2710,26 @@ def evaluate_market_selection(
     source_copy["is_consistent_copy"] = str(source_copy.get("kind") or "") in {
         "sqlite3_backup_api_consistent_copy", "sqlite3_backup_api", "consistent_sqlite_backup_copy",
     }
-    prior_ledger = _load_json_file(out_dir / "holdout_ledger.json", default={"consulted": {}})
+    prior_ledger = _load_json_file(out_dir / HOLDOUT_LEDGER_FILENAME, default={"consulted": {}})
     prior_consulted = prior_ledger.get("consulted") if isinstance(prior_ledger, dict) else {}
     prior_holdout_count = len(prior_consulted) if isinstance(prior_consulted, dict) else 0
+    legacy_ledger_path = out_dir / LEGACY_HOLDOUT_LEDGER_FILENAME
+    legacy_ledger = _load_json_file(legacy_ledger_path, default=None)
+    legacy_consulted = legacy_ledger.get("consulted") if isinstance(legacy_ledger, dict) else {}
+    legacy_holdout_count = len(legacy_consulted) if isinstance(legacy_consulted, dict) else 0
     prior_holdout_summary = {
         "schema_version": LEDGER_SCHEMA_VERSION,
+        "ledger_filename": HOLDOUT_LEDGER_FILENAME,
         "previous_consulted_windows": prior_holdout_count,
         "policy_version": POLICY_VERSION,
+        "legacy_v1_ledger_filename": LEGACY_HOLDOUT_LEDGER_FILENAME,
+        "legacy_v1_ledger_present": legacy_ledger_path.exists(),
+        "legacy_v1_consulted_windows": legacy_holdout_count,
+        "legacy_v1_ledger_preserved": True,
         "note": (
-            "Consulta previa del ledger local de holdout; una ventana ya consultada con los mismos datos "
-            "reutiliza el resultado archivado y con datos distintos no se vuelve a tratar como intacta."
+            "Ledger v2 separado: el archivo v1 no se sobrescribe ni se reutiliza como ventana v2. Una ventana v2 "
+            "ya consultada con los mismos datos reutiliza el resultado archivado y con datos distintos no se vuelve "
+            "a tratar como intacta."
         ),
     }
 
@@ -2451,7 +2790,12 @@ def evaluate_market_selection(
             return info
 
         # Per-market collections and funnel counters.
+        # v2: ``market_eligible`` contains canonical opportunities passing all
+        # M0-independent checks; ``market_base`` is its M0-valid intersection
+        # used for M0/final-blend comparisons and promotion decisions.
+        market_eligible: Dict[str, List[Dict[str, Any]]] = {m: [] for m in MARKETS}
         market_base: Dict[str, List[Dict[str, Any]]] = {m: [] for m in MARKETS}
+        market_canonical_records: Dict[str, List[Dict[str, Any]]] = {m: [] for m in MARKETS}
         market_funnels: Dict[str, Counter] = {m: Counter() for m in MARKETS}
         market_seen: Counter = Counter()
         market_lineage_invalid: Counter = Counter()
@@ -2462,6 +2806,30 @@ def evaluate_market_selection(
         market_canonical_matches: Dict[str, set[str]] = {m: set() for m in MARKETS}
         market_canonical_players: Dict[str, set[str]] = {m: set() for m in MARKETS}
         duplicate_rows = 0
+
+        def _record_canonical(
+            market: str,
+            rec: Dict[str, Any],
+            *,
+            category: str,
+            exclusion_reason: Optional[str] = None,
+            pending_cause: Optional[str] = None,
+            pending_detail: Optional[str] = None,
+        ) -> None:
+            rg = result_games.get(str(rec.get("match_key") or ""))
+            if category == "pendiente" and pending_cause is None:
+                cause, detail = _pending_cause_for_row({"match_key": rec.get("match_key"), "result": rec.get("result")}, result_games)
+                pending_cause, pending_detail = cause, detail
+            if category == "pendiente" and pending_cause is None:
+                pending_cause, pending_detail = "otra_causa", str((rg or {}).get("reason") or "pendiente")[:240]
+            rec.update({
+                "resolution_category": category,
+                "exclusion_reason": exclusion_reason,
+                "pending_cause": pending_cause if category == "pendiente" else None,
+                "pending_detail": pending_detail if category == "pendiente" else None,
+                "event_state": _event_state_at_cutoff(rec.get("start_time"), now_dt),
+            })
+            market_canonical_records[market].append(rec)
 
         # decision_light is ordered by issued_at, id from SQL; canonical
         # opportunity = first non-invalidated emission per outcome_key.
@@ -2495,10 +2863,22 @@ def evaluate_market_selection(
                 market_canonical_matches[market].add(str(row.get("match_key")))
             if row.get("player_key"):
                 market_canonical_players[market].add(str(row.get("player_key")))
+            rec: Dict[str, Any] = {
+                "id": rid,
+                "market": market,
+                "match_key": str(row.get("match_key") or ""),
+                "match_day": day_seen,
+                "start_time": str(row.get("start_time") or ""),
+                "outcome_key": outcome_key,
+                "m0_valid": False,
+                "m0_reason": "not_evaluated",
+                "result": row.get("result"),
+            }
             issued_dt = _parse_ts(row.get("issued_at"))
             start_dt = _parse_ts(row.get("start_time"))
             if issued_dt is None or start_dt is None or issued_dt >= start_dt:
                 funnel["invalid_timestamps_or_not_pregame"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="timing_or_not_pregame")
                 continue
             funnel["timing_valid"] += 1
 
@@ -2509,20 +2889,25 @@ def evaluate_market_selection(
                 payload = None
             if not isinstance(payload, dict) or not payload:
                 funnel["payload_missing"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="payload_missing")
                 continue
             payload_hash_ok = _sha256_text(json.dumps(payload, sort_keys=True, default=str)) == rid
             if not payload_hash_ok:
                 funnel["frozen_payload_integrity_mismatch"] += 1
                 market_integrity_invalid[market] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="frozen_payload_integrity_mismatch")
                 continue
             payload_fp = str(payload.get("model_fingerprint") or "")
             if payload_fp and payload_fp != served_fp:
                 funnel["payload_fingerprint_mismatch"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="payload_fingerprint_mismatch")
                 continue
             funnel["payload_integrity_ok"] += 1
             payload_distribution = str(payload.get("distribution") or "unknown")
 
             m0, m0_reason = _m0_from_row(row, payload)
+            rec["m0_valid"] = m0 is not None
+            rec["m0_reason"] = m0_reason
             if m0 is None:
                 if m0_reason == "one_sided_market_no_fair_price":
                     funnel["one_sided_market_no_fair_price"] += 1
@@ -2530,16 +2915,18 @@ def evaluate_market_selection(
                     funnel["m0_unavailable"] += 1
                     if m0_reason:
                         market_exclusion_details[market][f"m0:{m0_reason}"] += 1
-                continue
-            funnel["two_way_m0_valid"] += 1
+            else:
+                funnel["two_way_m0_valid"] += 1
 
             p_model = _prob(row.get("p_model"))
             if p_model is None:
                 funnel["incumbent_probability_invalid"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="incumbent_probability_invalid")
                 continue
             payload_model_p = _prob(payload.get("model_probability"))
             if payload_model_p is not None and abs(payload_model_p - p_model) > 1e-4:
                 funnel["incumbent_payload_mismatch"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="incumbent_payload_mismatch")
                 continue
             funnel["incumbent_valid"] += 1
 
@@ -2547,6 +2934,7 @@ def evaluate_market_selection(
             line = _finite(row.get("line"))
             if side not in ("over", "under") or line is None:
                 funnel["side_or_line_invalid"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="side_or_line_invalid")
                 continue
 
             # Verify durable lineage/hashes pre-emission (expensive only for rows passing basics).
@@ -2560,6 +2948,7 @@ def evaluate_market_selection(
                 market_lineage_invalid[market] += 1
                 for reason in lineage_reasons[:3]:
                     market_exclusion_details[market][f"lineage:{reason}"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="lineage_incomplete")
                 continue
             funnel["lineage_valid"] += 1
 
@@ -2568,6 +2957,10 @@ def evaluate_market_selection(
                 funnel["unverified_result_r8"] += 1
                 for reason in (result_verification.get("reasons") or [])[:3]:
                     market_exclusion_details[market][f"result:{reason}"] += 1
+                _record_canonical(
+                    market, rec, category="resultado_no_verificado_R8",
+                    exclusion_reason=";".join(result_verification.get("reasons") or [])[:3] or "unverified_result_r8",
+                )
                 continue
             if result_verification.get("status") == "pending":
                 status = "pending"
@@ -2596,6 +2989,7 @@ def evaluate_market_selection(
             match_day = _match_day(row.get("match_key"), row.get("start_time"))
             if not match_day:
                 funnel["invalid_match_day"] += 1
+                _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="invalid_match_day")
                 continue
             stat_weight = _finite(payload.get("stat_weight"))
             projection = _finite(payload.get("projection"))
@@ -2624,6 +3018,8 @@ def evaluate_market_selection(
                 "odds": _finite(row.get("odds")),
                 "p_model": p_model,
                 "m0": m0,
+                "m0_valid": m0 is not None,
+                "m0_reason": m0_reason,
                 "stat_weight": stat_weight,
                 "market_vig_pct": _finite(payload.get("market_vig_pct")),
                 "payload_distribution": payload_distribution,
@@ -2648,20 +3044,34 @@ def evaluate_market_selection(
                 raw_candidates, raw_error = candidate_raw_probabilities(payload, side=side, line=float(line))
                 if raw_error:
                     market_exclusion_details[market][f"candidate_inputs:{raw_error}"] += 1
-                elif raw_candidates and row_inputs["stat_weight"]:
+                elif raw_candidates:
                     for cid, raw in raw_candidates.items():
                         base_row["raw_probs"][cid] = raw["p_cond"]
                         base_row["p_push_candidates"][cid] = raw["p_push"]
-                        blended, blend_error = candidate_final_probability(
-                            raw, m0=m0, stat_weight=float(stat_weight),
-                        )
-                        if blended is not None:
-                            base_row["probs"][cid] = blended
+                        if m0 is not None and row_inputs["stat_weight"]:
+                            blended, blend_error = candidate_final_probability(
+                                raw, m0=m0, stat_weight=float(stat_weight),
+                            )
+                            if blended is not None:
+                                base_row["probs"][cid] = blended
                 base_row["probs"]["served"] = p_model
-                base_row["probs"]["m0"] = m0
+                if m0 is not None:
+                    base_row["probs"]["m0"] = m0
                 if p_stat_component is not None:
                     base_row["probs"]["current_stat"] = p_stat_component
-            market_base[market].append(base_row)
+            market_eligible[market].append(base_row)
+            if m0 is not None:
+                market_base[market].append(copy.deepcopy(base_row))
+            if status == "resolved":
+                _record_canonical(market, rec, category="resuelta_R8_binaria")
+            elif status == "push_void":
+                _record_canonical(market, rec, category="resuelta_R8_void")
+            elif status == "excluded_result":
+                _record_canonical(market, rec, category="resuelta_R8_excluded")
+            else:
+                rec["result"] = None
+                cause, detail = _pending_cause_for_row({"match_key": row.get("match_key"), "result": None}, result_games)
+                _record_canonical(market, rec, category="pendiente", pending_cause=cause, pending_detail=detail)
     finally:
         conn.close()
 
@@ -2682,6 +3092,20 @@ def evaluate_market_selection(
 
     # Coverage per market BEFORE metrics/decisions (units: canonical opportunities,
     # except the explicitly named raw invalidated/duplicate row counters).
+    RESOLUTION_CATEGORIES = (
+        "resuelta_R8_binaria",
+        "resuelta_R8_void",
+        "resuelta_R8_excluded",
+        "pendiente",
+        "resultado_no_verificado_R8",
+        "excluida_pre_resultado",
+    )
+    PENDING_CAUSES = ("error", "discrepancia", "ausencia_evidencia", "otra_causa")
+    PENDING_EVENT_STATES = (
+        "prepartido_al_corte",
+        "iniciado_o_posterior_sin_resultado_al_corte",
+        "estado_desconocido",
+    )
     coverage_by_market: Dict[str, Dict[str, Any]] = {}
     coverage_definitions = {
         "canonical_opportunity": (
@@ -2690,24 +3114,136 @@ def evaluate_market_selection(
         ),
         "units": (
             "Todas las cifras principales están en oportunidades canónicas. invalidated_rows y "
-            "duplicate_canonical_excluded_rows se informan sobre filas crudas para auditoría."
+            "duplicate_canonical_excluded_rows se informan sobre filas crudas para auditoría. "
+            "Todas las columnas de la tabla expandida (con/sin M0, resolución, pendientes, partidos y jornadas) "
+            "están en las mismas oportunidades canónicas; partidos y jornadas se cuentan distintos por mercado."
         ),
         "m0_two_way_valid_opportunities": (
             "Subconjunto de oportunidades canónicas con M0 Power no-vig de dos lados registrado al emitir; "
-            "filas one-sided/sin M0 se excluyen de este conteo."
+            "filas one-sided/sin M0 se excluyen de este conteo. En v2 las oportunidades sin M0 no se descartan de "
+            "los contrastes que no requieren M0."
+        ),
+        "with_m0_two_way_valid_opportunities": "Oportunidades canónicas con M0 Power no-vig de dos lados válido.",
+        "without_m0_two_way_valid_opportunities": (
+            "Oportunidades canónicas sin M0 válido de dos lados (típicamente one-sided/sin cuota opuesta o sin "
+            "p_market válido). Se reportan y participan en contrastes sin requisito M0 si pasan el resto de filtros."
         ),
         "confirmed_r8_results": (
-            "Subconjunto con resultado final WON/LOST confirmado por evidencia R8 de dos fuentes independientes "
-            "(NBA y ESPN) verificada; VOID/push, excluidos y no verificados se reportan aparte."
+            "Subconjunto de la base con M0 válido y resultado final WON/LOST confirmado por evidencia R8 de dos "
+            "fuentes independientes (NBA y ESPN) verificada; VOID/push, excluidos y no verificados se reportan aparte. "
+            "El desglose de todas las oportunidades canónicas con/sin M0 está en expanded_coverage.resolution_by_m0."
         ),
         "base_eligible_opportunities": (
             "Oportunidades canónicas que pasan emisión prepartido, payload congelado, M0 de dos lados, linaje y "
-            "verificación de resultado (las pendientes también cuentan aquí para medir brecha de resultados)."
+            "verificación de resultado (las pendientes también cuentan aquí para medir brecha de resultados). "
+            "Es la base del contraste con M0 y de la decisión de promoción; non_m0_eligible_opportunities cuenta "
+            "la población elegible sin exigir M0."
+        ),
+        "non_m0_eligible_opportunities": (
+            "Oportunidades canónicas que pasan prepartido, payload, incumbente, lado/línea, linaje y verificación "
+            "de resultado sin exigir M0; población del contraste sin M0 (calibración/componentes/distribuciones crudas)."
+        ),
+        "resolution_by_m0": (
+            "Cruce de categorías de resolución excluyentes (resuelta_R8_binaria, resuelta_R8_void, "
+            "resuelta_R8_excluded, pendiente, resultado_no_verificado_R8, excluida_pre_resultado) con presencia/ausencia "
+            "de M0 válido; cada lado suma exactamente las oportunidades canónicas con/sin M0."
+        ),
+        "pending_causes": (
+            "Causas excluyentes de pendiente: error (fallo de consulta/proveedor), discrepancia (review/evidencia "
+            "contradictoria), ausencia_evidencia (sin resultado/evidencia final registrada) y otra_causa."
+        ),
+        "pending_by_event_state": (
+            "Estado del evento al corte de evaluación: prepartido_al_corte si start_time > generated_at_utc; "
+            "iniciado_o_posterior_sin_resultado_al_corte si start_time <= corte y no hay resultado registrado; "
+            "estado_desconocido si falta start_time. No afirma que el partido haya finalizado."
         ),
     }
+
+    def _resolution_for_market(market: str) -> Dict[str, Any]:
+        records = market_canonical_records[market]
+        resolution_by_m0 = {
+            side: {cat: 0 for cat in RESOLUTION_CATEGORIES}
+            for side in ("with_m0", "without_m0")
+        }
+        pending_causes = {
+            side: {cause: 0 for cause in PENDING_CAUSES}
+            for side in ("with_m0", "without_m0")
+        }
+        pending_event = {
+            side: {state: 0 for state in PENDING_EVENT_STATES}
+            for side in ("with_m0", "without_m0")
+        }
+        exclusion_reasons: Counter = Counter()
+        pending_details: Counter = Counter()
+        matches_with: set[str] = set()
+        matches_without: set[str] = set()
+        days_with: set[str] = set()
+        days_without: set[str] = set()
+        for rec in records:
+            side = "with_m0" if rec.get("m0_valid") else "without_m0"
+            category = str(rec.get("resolution_category") or "excluida_pre_resultado")
+            if category not in RESOLUTION_CATEGORIES:
+                category = "excluida_pre_resultado"
+            resolution_by_m0[side][category] += 1
+            mk = str(rec.get("match_key") or "")
+            day = str(rec.get("match_day") or "")
+            if mk:
+                (matches_with if side == "with_m0" else matches_without).add(mk)
+            if day:
+                (days_with if side == "with_m0" else days_without).add(day)
+            if category == "pendiente":
+                cause = str(rec.get("pending_cause") or "otra_causa")
+                if cause not in PENDING_CAUSES:
+                    cause = "otra_causa"
+                pending_causes[side][cause] += 1
+                estate = str(rec.get("event_state") or "estado_desconocido")
+                if estate not in PENDING_EVENT_STATES:
+                    estate = "estado_desconocido"
+                pending_event[side][estate] += 1
+                pending_details[str(rec.get("pending_detail") or cause)] += 1
+            if category == "excluida_pre_resultado" and rec.get("exclusion_reason"):
+                exclusion_reasons[str(rec.get("exclusion_reason"))] += 1
+        totals_by_category = {
+            cat: resolution_by_m0["with_m0"][cat] + resolution_by_m0["without_m0"][cat]
+            for cat in RESOLUTION_CATEGORIES
+        }
+        total = len(records)
+        with_m0_total = sum(resolution_by_m0["with_m0"].values())
+        without_m0_total = sum(resolution_by_m0["without_m0"].values())
+        return {
+            "resolution_by_m0": resolution_by_m0,
+            "resolution_totals": totals_by_category,
+            "pending_causes_by_m0": pending_causes,
+            "pending_causes_totals": {
+                cause: pending_causes["with_m0"][cause] + pending_causes["without_m0"][cause]
+                for cause in PENDING_CAUSES
+            },
+            "pending_by_event_state_by_m0": pending_event,
+            "pending_by_event_state_totals": {
+                state: pending_event["with_m0"][state] + pending_event["without_m0"][state]
+                for state in PENDING_EVENT_STATES
+            },
+            "pending_details_top": dict(pending_details.most_common(10)),
+            "exclusion_reasons_total": dict(sorted(exclusion_reasons.items())),
+            "canonical_opportunities_total": total,
+            "with_m0_total": with_m0_total,
+            "without_m0_total": without_m0_total,
+            "partidos_con_m0": len(matches_with),
+            "partidos_sin_m0": len(matches_without),
+            "jornadas_con_m0": len(days_with),
+            "jornadas_sin_m0": len(days_without),
+            "reconciles": (
+                with_m0_total + without_m0_total == total
+                and sum(totals_by_category.values()) == total
+                and sum(sum(v.values()) for v in pending_causes.values()) == totals_by_category["pendiente"]
+                and sum(sum(v.values()) for v in pending_event.values()) == totals_by_category["pendiente"]
+            ),
+        }
+
     for market in MARKETS:
         funnel = market_funnels[market]
         base = market_base[market]
+        eligible = market_eligible[market]
         resolved = [r for r in base if r.get("status") == "resolved"]
         base_days = sorted({str(r.get("match_day")) for r in base if r.get("match_day")})
         resolved_days = sorted({str(r.get("match_day")) for r in resolved if r.get("match_day")})
@@ -2715,6 +3251,10 @@ def evaluate_market_selection(
         resolved_matches = len({str(r.get("match_key")) for r in resolved if r.get("match_key")})
         canonical_n = int(funnel.get("canonical_opportunities", 0))
         base_n = len(base)
+        expanded = _resolution_for_market(market)
+        # v1-compatible fields are expressed on the M0-valid base so old UI
+        # columns remain reconcilable; expanded_coverage exposes the full cross.
+        with_m0_res = expanded["resolution_by_m0"]["with_m0"]
         coverage_by_market[market] = {
             "market": market,
             "label": MARKET_LABELS_ES[market],
@@ -2725,22 +3265,23 @@ def evaluate_market_selection(
             "canonical_match_days": len(market_canonical_days[market]),
             "canonical_matches": len(market_canonical_matches[market]),
             "canonical_players": len(market_canonical_players[market]),
-            "m0_two_way_valid_opportunities": int(funnel.get("two_way_m0_valid", 0)),
-            "m0_excluded_one_sided_or_unavailable": int(
-                funnel.get("one_sided_market_no_fair_price", 0) + funnel.get("m0_unavailable", 0)
-            ),
+            "m0_two_way_valid_opportunities": expanded["with_m0_total"],
+            "with_m0_two_way_valid_opportunities": expanded["with_m0_total"],
+            "without_m0_two_way_valid_opportunities": expanded["without_m0_total"],
+            "m0_excluded_one_sided_or_unavailable": expanded["without_m0_total"],
             "lineage_excluded_opportunities": int(funnel.get("lineage_incomplete", 0)),
             "payload_integrity_or_fingerprint_excluded": int(
                 funnel.get("frozen_payload_integrity_mismatch", 0)
                 + funnel.get("payload_missing", 0)
                 + funnel.get("payload_fingerprint_mismatch", 0)
             ),
-            "confirmed_r8_results": int(funnel.get("resolved_wonlost_rows", 0)),
-            "pending_results": int(funnel.get("pending_result_rows", 0)),
-            "push_void_results": int(funnel.get("push_void_rows", 0)),
-            "excluded_results_not_binary": int(funnel.get("excluded_result_not_binary", 0)),
-            "unverified_results_excluded": int(funnel.get("unverified_result_r8", 0)),
+            "confirmed_r8_results": int(with_m0_res["resuelta_R8_binaria"]),
+            "pending_results": int(with_m0_res["pendiente"]),
+            "push_void_results": int(with_m0_res["resuelta_R8_void"]),
+            "excluded_results_not_binary": int(with_m0_res["resuelta_R8_excluded"]),
+            "unverified_results_excluded": int(with_m0_res["resultado_no_verificado_R8"]),
             "base_eligible_opportunities": base_n,
+            "non_m0_eligible_opportunities": len(eligible),
             "excluded_opportunities_total": max(0, canonical_n - base_n),
             "base_eligible_match_days": len(base_days),
             "base_eligible_matches": base_matches,
@@ -2751,6 +3292,7 @@ def evaluate_market_selection(
             "base_eligible_days": base_days,
             "resolved_days": resolved_days,
             "exclusions_by_reason": dict(sorted(funnel.items())),
+            "expanded_coverage": expanded,
         }
 
     decision_entries: Dict[str, Any] = {}
@@ -2772,6 +3314,13 @@ def evaluate_market_selection(
             dataset_digest=dataset_identity["dataset_digest"],
             run_id=run_id,
             now_iso=now_iso,
+        )
+        entry["non_m0_contrasts"] = _evaluate_non_m0_contrasts(
+            market,
+            market_eligible[market],
+            bootstrap_samples=bootstrap_samples,
+            seed=seed,
+            n_bins=n_bins,
         )
         entry["coverage"] = coverage_by_market[market]
         decision_entries[market] = entry
@@ -2834,6 +3383,8 @@ def evaluate_market_selection(
             "time_cuts": entry.get("time_cuts", {}),
             "holdout_state": entry.get("holdout_state", {}),
             "coverage": coverage_by_market[market],
+            "expanded_coverage": coverage_by_market[market].get("expanded_coverage"),
+            "non_m0_contrasts": entry.get("non_m0_contrasts", {}),
             "has_metrics": bool(entry.get("evidence_state", {}).get("has_metrics")),
             "metrics_available": bool((entry.get("metrics") or {}).get("validation")),
             "validation_candidates": entry.get("validation", {}).get("candidates", {}),
@@ -2859,6 +3410,8 @@ def evaluate_market_selection(
         "generated_at_utc": now_iso,
         "policy_version": POLICY_VERSION,
         "policy_definition_sha256": policy_def_hash,
+        "legacy_policy_version": LEGACY_POLICY_VERSION,
+        "legacy_policy_definition_sha256": LEGACY_POLICY_DEFINITION_SHA256,
         "served_model_version": config.VERSION,
         "served_model_fingerprint": served_fp,
         "evaluation_code_sha256": eval_sha,
@@ -2896,8 +3449,9 @@ def evaluate_market_selection(
             "dataset_digest": dataset_identity["dataset_digest"],
             "separation_note": (
                 "served_model_fingerprint cubre models/collectors/utils/config; evaluation_code_sha256 cubre "
-                "tools/market_selection.py y policy_definition_sha256 cubre la política congelada. La evaluación "
-                "no modifica los archivos del modelo servido ni sus exclusiones de fingerprint."
+                "tools/market_selection.py y policy_definition_sha256 cubre la política congelada v2 (que declara "
+                "supersedes v1 y su hash). La evaluación no modifica los archivos del modelo servido ni sus "
+                "exclusiones de fingerprint."
             ),
         },
         "source": {
@@ -2928,6 +3482,10 @@ def evaluate_market_selection(
                 "gamma_poisson": "gamma_poisson_over_under(mean=projection,var=max(projection,std^2),n_obs=clamp(std_n/gp_l10,3,35))",
                 "platt": "Platt L2 sobre p_model; ajuste solo train/val walk-forward; formulario registrado en cada ajuste",
                 "m0": "probabilidad no-vig Power de dos lados registrada al emitir",
+            },
+            "comparison_spaces": {
+                "sin_m0": "probs finales (served/current_stat/platt) y raw_probs (distribuciones crudas vs current_stat); no exige M0",
+                "con_m0": "probs mezcladas log-odds con M0 usando stat_weight congelado; incluye m0 como referencia; exige M0 de dos lados",
             },
             "line_source_policy": "decision solo con líneas/cuotas reales al emitir; líneas sintéticas excluidas de decisiones",
         },
@@ -2981,7 +3539,7 @@ def render_console_summary(artifact: Mapping[str, Any]) -> str:
     lines = [
         f"Evaluación de selección por mercado — run_id={artifact.get('run_id')}",
         f"Fecha UTC: {artifact.get('generated_at_utc')}",
-        f"Política: {artifact.get('policy', {}).get('policy_version')} (hash definición {str(artifact.get('policy', {}).get('policy_definition_sha256') or '')[:16]}…) · fingerprint vigente: {artifact.get('identity', {}).get('served_model_fingerprint', '')[:16]}…",
+        f"Política: {artifact.get('policy', {}).get('policy_version')} (esquema {artifact.get('artifact_schema_version')}, hash definición {str(artifact.get('policy', {}).get('policy_definition_sha256') or '')[:16]}…) · fingerprint vigente: {artifact.get('identity', {}).get('served_model_fingerprint', '')[:16]}…",
         f"Evaluador: {str(artifact.get('identity', {}).get('evaluation_code_sha256') or '')[:16]}… · Dataset: {artifact.get('dataset_identity', {}).get('dataset_digest', '')[:16]}… · filas candidatas: {artifact.get('dataset_identity', {}).get('decision_candidate_rows')}",
         f"Copia evaluada: {source_copy.get('copy_filename', '—')} · tipo={source_copy.get('kind')} · creada={source_copy.get('created_at_utc', '—')} · sha256={source_copy.get('sha256', '—')}",
         "Poblaciones: " + ", ".join(
@@ -2992,14 +3550,25 @@ def render_console_summary(artifact: Mapping[str, Any]) -> str:
     ]
     for market in MARKETS:
         cov = (summary.get("coverage_by_market") or {}).get(market) or {}
+        exp = cov.get("expanded_coverage") or {}
+        res_t = exp.get("resolution_totals") or {}
+        cause_t = exp.get("pending_causes_totals") or {}
+        ev_t = exp.get("pending_by_event_state_totals") or {}
         lines.append(
             f"  - {MARKET_LABELS_ES[market]}: oportunidades canónicas={cov.get('canonical_opportunities', 0)}"
+            f" · con M0={cov.get('with_m0_two_way_valid_opportunities', cov.get('m0_two_way_valid_opportunities', 0))}"
+            f" · sin M0={cov.get('without_m0_two_way_valid_opportunities', 0)}"
             f" · filas crudas={cov.get('raw_rows_matching_served_fingerprint', 0)}"
-            f" · M0 dos lados={cov.get('m0_two_way_valid_opportunities', 0)}"
-            f" · R8 confirmados={cov.get('confirmed_r8_results', 0)}"
-            f" · pendientes={cov.get('pending_results', 0)}"
-            f" · excluidas={cov.get('excluded_opportunities_total', 0)}"
-            f" · partidos={cov.get('base_eligible_matches', 0)} · jornadas={cov.get('base_eligible_match_days', 0)}"
+            f" · R8 confirmados={'—' if not exp else res_t.get('resuelta_R8_binaria', 0)}"
+            f" · pendientes={'—' if not exp else res_t.get('pendiente', 0)}"
+            f" · errores={cause_t.get('error', 0)} · discrepancias={cause_t.get('discrepancia', 0)}"
+            f" · ausencia_evidencia={cause_t.get('ausencia_evidencia', 0)} · otra_causa={cause_t.get('otra_causa', 0)}"
+            f" · prepartido={ev_t.get('prepartido_al_corte', 0)}"
+            f" · iniciado/final_sin_resultado={ev_t.get('iniciado_o_posterior_sin_resultado_al_corte', 0)}"
+            f" · partidos_canónicos={cov.get('canonical_matches', 0)} · jornadas_canónicas={cov.get('canonical_match_days', 0)}"
+            f" · base_M0={cov.get('base_eligible_opportunities', 0)}"
+            f" · no_M0_requerido={cov.get('non_m0_eligible_opportunities', 0)}"
+            f" · excluidas_base_M0={cov.get('excluded_opportunities_total', 0)}"
         )
     lines.append("Decisiones: " + ", ".join(f"{k}={v}" for k, v in sorted((summary.get("decision_counts") or {}).items())))
     lines.append("Mercados:")

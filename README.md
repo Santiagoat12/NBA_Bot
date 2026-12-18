@@ -170,13 +170,21 @@ o pesos.
   emitir. El laboratorio antiguo basado en `model_lab` queda como aproximación
   histórica (evaluaba `p_over` con líneas sintéticas `.5`, sin mezcla de
   mercado) y la interfaz ya no lo presenta como si fuera el modelo servido.
-- La política `market_selection_policy_v1` es conservadora y está congelada
-  antes del holdout: split cronológico train/validación/holdout, Brier pareado
-  como métrica primaria con bootstrap agrupado por partido, Log Loss/ECE como
-  seguridad, un único challenger por mercado y Bonferroni entre los 8
-  mercados en el holdout. El holdout se consulta una vez y queda registrado en
-  un ledger local; si no hay resultados R8 suficientes se responde
-  `evidencia_insuficiente` y se conserva el modelo vigente.
+- La política vigente `market_selection_policy_v2` (sustituye a v1, cuyo
+  artefacto y hash se conservan) separa dos contrastes con la misma población
+  para todos sus participantes: (a) sin requisito M0 sobre oportunidades
+  canónicas elegibles con resultado (calibración Platt sobre `p_model`,
+  vigente vs componente estadístico y distribuciones crudas vs componente
+  estadístico) y (b) con M0 sobre la intersección con M0 válido de dos lados
+  (referencia M0 y challengers de distribución mezclados con `stat_weight`
+  congelado). Es conservadora y está congelada antes del holdout: split
+  cronológico train/validación/holdout, Brier pareado como métrica primaria con
+  bootstrap agrupado por partido, Log Loss/ECE como seguridad, un único
+  challenger por mercado y Bonferroni entre los 8 mercados en el holdout. El
+  holdout se consulta una vez y queda registrado en un ledger v2 separado
+  (`holdout_ledger_v2.json`; el ledger v1 no se sobrescribe); si no hay
+  resultados R8 suficientes se responde `evidencia_insuficiente` y se conserva
+  el modelo vigente.
 - Las decisiones posibles por mercado son: conservar el vigente, candidato
   superior en validación pendiente de confirmación, candidato confirmado en
   evaluación reservada elegible para promoción, evidencia insuficiente o
@@ -188,15 +196,23 @@ o pesos.
   fingerprint del modelo servido y el SHA del evaluador se registran por
   separado; la evaluación no modifica `models/`, `collectors/`, `utils/` ni
   `config.py` y no altera exclusiones de fingerprint.
-- En la ejecución real de Fase 19 sobre staging (copia consistente del
-  2026-12-18) la cobertura fue: 1.515 filas crudas del fingerprint vigente,
-  404 oportunidades canónicas, 45 con M0 de dos lados y linaje, 0 resultados
-  R8 confirmados, 45 pendientes y 1 jornada; los 8 mercados devolvieron
-  `evidencia_insuficiente`. Se documenta como hallazgo de motor servido (sin
-  corregirlo en esta fase) que `_stat_weight` aplica un tope efectivo de 0.25
-  que deja sin efecto práctico parte de `MARKET_STAT_WEIGHTS`/`MAX_STAT_WEIGHT`;
-  cualquier corrección aislada requerirá fingerprint, trial y evaluación
-  propios.
+- En la copia consistente de Fase 19 (staging, 2026-12-18) la cobertura fue:
+  1.515 filas crudas del fingerprint vigente, 404 oportunidades canónicas,
+  45 con M0 válido de dos lados, 359 sin M0 válido, 0 resultados R8
+  confirmados, 404 pendientes (45 con M0), 1 jornada y los 12 partidos
+  distintos del día; los 8 mercados devolvieron `evidencia_insuficiente` y no
+  se consultó holdout. v2 conserva la misma decisión y añade la tabla cruzada
+  resolución×M0 y los contrastes sin M0 separados. Se documenta como hallazgo
+  de motor servido (sin corregirlo en esta fase) que `_stat_weight` aplica un
+  tope efectivo de 0.25 que deja sin efecto práctico parte de
+  `MARKET_STAT_WEIGHTS`/`MAX_STAT_WEIGHT`; cualquier corrección aislada
+  requerirá fingerprint, trial y evaluación propios.
+- La ficha del modelo servido y la preparación de resultados/reevaluación están
+  en [docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md) y
+  [docs/REVALUACION_DIAGNOSTICA.md](docs/REVALUACION_DIAGNOSTICA.md): el
+  wrapper `tools/run_diagnostic_reevaluation.py` resuelve sólo la población
+  diagnóstica seleccionada, crea una copia consistente nueva, evalúa sobre
+  ella y genera cobertura+informe, sin liquidar apuestas ni activar trial.
 
 Metodología completa, definiciones, parámetros, artefactos y límites:
 [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md). Comando local
@@ -204,6 +220,7 @@ Metodología completa, definiciones, parámetros, artefactos y límites:
 
 ```bash
 python tools/market_selection.py --db data/nba_quant_v3.sqlite --output-dir data/market_evaluations
+python tools/run_diagnostic_reevaluation.py --db data/nba_quant_v3.sqlite --output-dir data/market_evaluations --population diagnostic --match-days YYYY-MM-DD
 ```
 
 ## Prueba prospectiva, baseline y límites
@@ -250,7 +267,7 @@ Comandos ejecutados en el entorno de desarrollo (Python 3.12.3, WSL Ubuntu
 24.04; Windows con Node.js y Microsoft Edge headless para E2E):
 
 ```bash
-# Suite Python completa (494 pruebas en el entorno de desarrollo; 1 warning
+# Suite Python completa (499 pruebas en el entorno de desarrollo; 1 warning
 # esperado de dependencia Starlette/httpx). En un clon limpio sin la copia
 # privada del baseline, las 4 pruebas que la requieren se omiten automáticamente.
 python -m pytest -o addopts="" -q --no-header
@@ -299,7 +316,12 @@ de resultados económicos.
 - [docs/EJEMPLOS_SANITIZADOS.md](docs/EJEMPLOS_SANITIZADOS.md): ejemplos de
   respuestas y comandos con marcadores seguros (sin tokens ni datos privados).
 - [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md): selección
-  automática por mercado, modelo servido, política, artefactos y límites.
+  automática por mercado, política v2, artefactos y límites.
+- [docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md): ficha del
+  modelo servido por mercado, fórmula de mezcla, M0, pesos y tope `_stat_weight`.
+- [docs/REVALUACION_DIAGNOSTICA.md](docs/REVALUACION_DIAGNOSTICA.md):
+  resultados diagnósticos, fingerprints anteriores, wrapper de reevaluación y
+  contrato del informe.
 - [docs/TYPOGRAPHY.md](docs/TYPOGRAPHY.md): decisión tipográfica y activos
   locales.
 - [docs/ACTIVE_WEIGHTS_DECISION.md](docs/ACTIVE_WEIGHTS_DECISION.md):

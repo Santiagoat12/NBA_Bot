@@ -82,14 +82,24 @@ desplegables. El botón **Ejecutar evaluación** requiere el token local y solo
 guarda un artefacto local en `data/market_evaluations` (ignorado por Git); no
 modifica pesos, modelo servido, `active_weights`, trial, apuestas ni baseline.
 
-La política conservadora `market_selection_policy_v1` compara sobre resultados
-R8 verificados, usa Brier pareado con bootstrap agrupado por partido, Log
-Loss/ECE como seguridad y una única consulta al holdout reservado con control
-de multiplicidad entre mercados. Si no hay resultados suficientes devuelve
-**Evidencia insuficiente** y conserva el modelo vigente; no inventa ganador ni
-tablas. Las líneas sintéticas `.5` del backtest no participan en la decisión.
-Consulta [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md) para el
-detalle completo.
+La política conservadora `market_selection_policy_v2` separa la comparación
+sin requisito M0 (calibración Platt sobre la probabilidad final emitida,
+vigente vs componente estadístico y distribuciones crudas vs componente
+estadístico, sobre oportunidades elegibles con resultado) de la comparación con
+M0 y de la decisión de promoción sobre la intersección con M0 válido de dos
+lados. Usa resultados R8 verificados, Brier pareado con bootstrap agrupado por
+partido, Log Loss/ECE como seguridad, un único challenger por mercado y una
+única consulta al holdout reservado con control de multiplicidad entre
+mercados; el ledger v2 es separado del v1. Si no hay resultados suficientes
+devuelve **Evidencia insuficiente** y conserva el modelo vigente; no inventa
+ganador ni tablas. Las líneas sintéticas `.5` del backtest no participan en la
+decisión. La cobertura muestra oportunidades canónicas, con/sin M0 válido,
+resolución R8, pendientes, causas, partidos y jornadas.
+
+Consulta [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md),
+[docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md) y
+[docs/REVALUACION_DIAGNOSTICA.md](docs/REVALUACION_DIAGNOSTICA.md) para el
+detalle completo, incluido el comando offline de reevaluación.
 
 ## Trial, preflight y baseline
 
