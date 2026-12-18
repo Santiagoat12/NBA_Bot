@@ -1,5 +1,6 @@
 """Coverage, explicit Odds verification and background model research endpoints."""
 from datetime import datetime,timezone
+from pathlib import Path
 import threading
 import time
 
@@ -12,6 +13,14 @@ from collectors.team_history import fetch_team_history
 from models.quote_board import build_quote_board,coverage_report
 from models.model_lab import train_registry
 from models.team_models import train_team_models,game_projections
+from tools.market_selection import (
+    POLICY_VERSION as MARKET_SELECTION_POLICY_VERSION,
+    artifact_summary_for_api,
+    evaluate_market_selection,
+    load_latest_artifact,
+    selection_policy as market_selection_policy,
+    served_model_catalog,
+)
 from utils.model_identity import model_fingerprint
 
 
@@ -26,8 +35,49 @@ class ModelTraining(BaseModel):
 def register_research_routes(app,get_db,verify_token,refresh_lock,refresh):
     job_lock=threading.Lock()
     state=dict(running=False,stage="idle",message="Sin entrenamiento en curso",error=None,finished_at=None)
+    selection_lock=threading.Lock()
+    selection_state=dict(
+        running=False, stage="idle",
+        message="Sin evaluación automática reciente; pulsa Ejecutar evaluación para comparar mercados sobre datos congelados.",
+        error=None, finished_at=None, run_id=None,
+    )
     board_cache=dict(key=None,rows=None)
     board_lock=threading.Lock()
+
+    def _selection_dir(db_obj):
+        db_path = getattr(db_obj, "db_path", None) or config.DB_PATH
+        return (Path(str(db_path)).resolve().parent / "market_evaluations")
+
+    def _run_market_selection_job(db_path):
+        # selection_lock is acquired by start_market_selection before queuing and
+        # released here in finally; do not re-acquire it in this worker.
+        try:
+            selection_state.update(
+                stage="evaluating",
+                message="Comparando mercados sobre filas congeladas y resultados R8 verificados…",
+                error=None, run_id=None,
+            )
+            artifact = evaluate_market_selection(
+                db_path,
+                output_dir=Path(str(db_path)).resolve().parent / "market_evaluations",
+                persist=True,
+            )
+            selection_state.update(
+                stage="done",
+                message="Evaluación terminada; revisa la decisión por mercado y sus detalles.",
+                run_id=artifact.get("run_id"),
+                error=None,
+            )
+        except Exception as exc:
+            # Never surface paths or credentials; only the exception type.
+            selection_state.update(
+                stage="error",
+                message="No se pudo completar la evaluación; se mantiene el estado anterior del modelo.",
+                error=type(exc).__name__,
+            )
+        finally:
+            selection_state.update(running=False, finished_at=datetime.now(timezone.utc).isoformat())
+            selection_lock.release()
 
     def snapshot(kind):
         return get_db().get_latest_snapshot(kind)
@@ -101,8 +151,59 @@ def register_research_routes(app,get_db,verify_token,refresh_lock,refresh):
     def lab():
         reg=(snapshot("model_registry") or {}).get("data")
         teams=(snapshot("team_models") or {}).get("data")
-        return dict(job=state.copy(),props=reg,teams={k:v for k,v in (teams or {}).items() if k!="state"},
-                    current=bool(reg and reg.get("fingerprint")==model_fingerprint()))
+        return dict(
+            job=state.copy(),props=reg,
+            teams={k:v for k,v in (teams or {}).items() if k!="state"},
+            current=bool(reg and reg.get("fingerprint")==model_fingerprint()),
+            deprecated_approximation=True,
+            approximation_note=(
+                "Torneo retrospectivo antiguo sobre snapshots simplificados y líneas sintéticas .5; "
+                "no evalúa la probabilidad final emitida ni mezcla de mercado. La evaluación vigente "
+                "está en /api/analytics/market-selection."
+            ),
+        )
+
+    @app.get("/api/analytics/market-selection")
+    def market_selection_latest():
+        db_obj = get_db()
+        out_dir = _selection_dir(db_obj)
+        artifact = load_latest_artifact(out_dir)
+        summary = artifact_summary_for_api(artifact)
+        current_fp = model_fingerprint()
+        matches = bool(
+            artifact and str((artifact.get("identity") or {}).get("served_model_fingerprint") or "") == current_fp
+        )
+        return {
+            "job": selection_state.copy(),
+            "policy_version": MARKET_SELECTION_POLICY_VERSION,
+            "policy": market_selection_policy(),
+            "served_models": served_model_catalog(),
+            "summary": summary,
+            "artifact_available": artifact is not None,
+            "artifact_run_id": artifact.get("run_id") if artifact else None,
+            "artifact_matches_current_model": matches if artifact is not None else None,
+            "current_model_fingerprint": current_fp,
+        }
+
+    @app.post("/api/analytics/market-selection/run", status_code=202)
+    def start_market_selection(background_tasks: BackgroundTasks, _: None = Depends(verify_token)):
+        if refresh_lock.locked():
+            raise HTTPException(409, "Hay un refresco de cuotas en curso; espera a que termine para evaluar de forma consistente.")
+        if not selection_lock.acquire(blocking=False):
+            raise HTTPException(409, "Ya hay una evaluación de selección por mercado en curso.")
+        try:
+            db_obj = get_db()
+            db_path = str(getattr(db_obj, "db_path", None) or config.DB_PATH)
+            selection_state.update(
+                running=True, stage="queued", message="Evaluación de selección en cola…",
+                error=None, run_id=None, finished_at=None,
+            )
+            background_tasks.add_task(_run_market_selection_job, db_path)
+            return {"accepted": True, "job": selection_state.copy()}
+        except Exception:
+            selection_lock.release()
+            selection_state.update(running=False, stage="error", message="No se pudo encolar la evaluación.")
+            raise
 
     def train(max_players):
         try:

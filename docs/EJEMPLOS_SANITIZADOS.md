@@ -109,12 +109,81 @@ operativo permitido es **$0 COP**; un tamaño teórico de simulación, si aparec
 se etiqueta como tal y no habilita apuestas. Las cifras de ejemplo no son una
 probabilidad de acierto ni una promesa de ganancia.
 
+## Laboratorio de selección por mercado (ejemplo sanitizado)
+
+```bash
+curl -sS http://127.0.0.1:8000/api/analytics/market-selection
+```
+
+Fragmento ilustrativo (sin datos reales ni rutas privadas):
+
+```json
+{
+  "artifact_available": true,
+  "artifact_matches_current_model": true,
+  "policy_version": "market_selection_policy_v1",
+  "summary": {
+    "run_id": "ms-<run-id-local>",
+    "generated_at_utc": "2026-12-18T00:00:00+00:00",
+    "served_model_fingerprint": "<fingerprint-vigente>",
+    "evaluation_code_sha256": "<sha-evaluador>",
+    "policy_definition_sha256": "<sha-politica>",
+    "source_copy": {
+      "kind": "sqlite3_backup_api_consistent_copy",
+      "created_at_utc": "2026-12-18T00:00:00+00:00",
+      "sha256": "<sha-copia-consistente>",
+      "integrity_check": "ok",
+      "is_consistent_copy": true
+    },
+    "coverage_by_market": {
+      "player_points": {
+        "canonical_opportunities": 0,
+        "m0_two_way_valid_opportunities": 0,
+        "confirmed_r8_results": 0,
+        "pending_results": 0,
+        "excluded_opportunities_total": 0,
+        "base_eligible_matches": 0,
+        "base_eligible_match_days": 0
+      }
+    },
+    "decision_counts": { "evidencia_insuficiente": 8 },
+    "markets": [
+      {
+        "market": "player_points",
+        "label": "Puntos",
+        "served_model": {
+          "label": "Normal truncada en 0 (moment-matched)",
+          "primary_family": "truncated_normal",
+          "active_weights_wired": false
+        },
+        "decision": {
+          "status": "evidencia_insuficiente",
+          "status_label": "Evidencia insuficiente",
+          "missing": ["Faltan resultados R8 verificados y bloques cronológicos."],
+          "what_next": ["Acumular resultados finales R8 de nuevas jornadas antes de decidir."]
+        },
+        "aliases": { "normal": "identico_al_vigente:truncated_normal" }
+      }
+    ]
+  }
+}
+```
+
+La interfaz muestra primero la cobertura por mercado, luego el resumen por
+mercado (modelo vigente, alternativas, evidencia, decisión y qué falta) y deja
+las métricas/metodología en detalles desplegables. Los artefactos completos se
+guardan localmente en `data/market_evaluations/` (ignorados por Git). Una
+evaluación con datos reales puede devolver `evidencia_insuficiente` en todos los
+mercados; en ese caso se conserva el modelo vigente y no se cambia ningún peso.
+
 ## Pruebas locales de ejemplo
 
 ```bash
 python -m pytest -o addopts="" -q --no-header
 node tests/slate_logic.test.cjs
+node tests/market_selection_ui.test.cjs
 node tests/phase18_ui_e2e.test.cjs
+node tests/phase19_ui_e2e.test.cjs
 ```
 
 Las pruebas E2E de navegador usan un servidor local temporal y datos simulados;

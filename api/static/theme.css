@@ -813,3 +813,68 @@ td { font-size: 0.88rem; padding: 11px 12px; line-height: 1.5; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+/* ==================== Fase 19: seleccion automatica por mercado ==================== */
+.lab-heading { align-items: flex-start; }
+.lab-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.lab-actions .btn { white-space: nowrap; }
+.lab-run-meta { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; padding: 9px 12px; margin: -6px 0 14px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-soft); font-size: 0.78rem; line-height: 1.5; overflow-wrap: anywhere; }
+.lab-coverage { padding: 16px 18px; margin-bottom: 14px; overflow: hidden; }
+.lab-coverage-head h3 { margin: 0 0 6px; font-size: 1rem; letter-spacing: -0.015em; color: var(--text); }
+.lab-coverage-head p { margin: 0 0 10px; font-size: 0.8rem; color: var(--text-soft); line-height: 1.55; max-width: 980px; }
+.lab-coverage-head code { font-family: var(--font-mono); font-size: 0.74rem; color: var(--cyan); }
+.lab-coverage-table { width: 100%; }
+.lab-coverage-table th, .lab-coverage-table td { font-size: 0.74rem; padding: 8px 9px; }
+.lab-coverage-table th { white-space: normal; line-height: 1.25; vertical-align: bottom; }
+.lab-coverage-table td { white-space: nowrap; }
+.lab-coverage-table td:first-child, .lab-coverage-table th:first-child { position: sticky; left: 0; background: var(--surface); z-index: 1; white-space: normal; min-width: 110px; }
+.lab-coverage .scroll-hint { margin: 0 0 6px; }
+@media (max-width: 760px) {
+  .lab-coverage-table { min-width: 660px; }
+}
+.lab-coverage > .xs { margin: 9px 0 0; line-height: 1.5; }
+.lab-market-list { display: grid; gap: 12px; margin-bottom: 16px; }
+.market-choice-card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 16px 18px; min-width: 0; }
+.market-choice-card:hover { border-color: var(--border-strong); }
+.market-choice-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.market-choice-head > div { min-width: 0; flex: 1 1 340px; }
+.market-choice-card h3 { margin: 0 0 5px; font-size: 1.08rem; letter-spacing: -0.02em; color: var(--text); }
+.market-served-today { margin: 0; font-size: 0.8rem; color: var(--text-soft); line-height: 1.5; overflow-wrap: anywhere; }
+.market-kicker { display: block; color: var(--muted); font-size: 0.68rem; font-weight: 700; letter-spacing: 0.03em; margin-bottom: 1px; }
+.market-choice-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 18px; }
+.market-choice-row { min-width: 0; padding: 9px 10px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--text-soft); font-size: 0.8rem; line-height: 1.55; overflow-wrap: anywhere; }
+.market-choice-row:nth-child(3) { border-left: 3px solid var(--cyan); }
+.decision-pill { white-space: normal; text-align: left; line-height: 1.35; max-width: 100%; font-size: 0.72rem; padding: 5px 9px; border-radius: 8px; }
+.decision-pill.decision-neutral { color: var(--text-soft); background: var(--surface-2); border-color: var(--border); }
+.decision-pill.decision-cyan { color: var(--cyan); background: var(--cyan-bg); border-color: rgba(111, 183, 217, 0.45); }
+.decision-pill.decision-amber { color: var(--warning-fg); background: var(--warning-bg); border-color: var(--warning-border); }
+.decision-pill.decision-positive { color: var(--positive); background: var(--positive-bg); border-color: var(--positive-border); }
+.decision-pill.decision-red { color: var(--error-fg); background: var(--error-bg); border-color: var(--error-border); }
+.pill.warning { color: var(--warning-fg); background: var(--warning-bg); border-color: var(--warning-border); }
+.market-choice-card > .xs { margin: 10px 2px 0; }
+.market-choice-details { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 7px; }
+.market-choice-details > summary { cursor: pointer; color: var(--text-soft); font-weight: 650; font-size: 0.8rem; }
+.market-choice-details[open] > summary { color: var(--cyan); }
+.market-choice-details-body { padding-top: 8px; display: grid; gap: 8px; }
+.market-choice-details-body h4 { margin: 8px 0 0; font-size: 0.82rem; color: var(--text); letter-spacing: -0.01em; }
+.market-choice-details-body p { margin: 0; line-height: 1.55; overflow-wrap: anywhere; }
+.market-choice-details-body ul { margin: 0; padding-left: 18px; display: grid; gap: 3px; line-height: 1.5; }
+.market-choice-details-body table { margin-top: 0; }
+.market-choice-details-body th, .market-choice-details-body td { font-size: 0.72rem; padding: 8px 9px; }
+.lab-method-details { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); margin: 0 0 16px; overflow: hidden; }
+.lab-method-details > summary { cursor: pointer; padding: 12px 16px; color: var(--text-soft); font-weight: 650; font-size: 0.86rem; }
+.lab-method-details > summary:hover { color: var(--text); }
+.lab-method-details[open] > summary { border-bottom: 1px solid var(--border); color: var(--cyan); }
+.lab-methodology { padding: 14px 18px 18px; display: grid; gap: 8px; color: var(--text-soft); font-size: 0.8rem; line-height: 1.6; overflow-wrap: anywhere; }
+.lab-methodology h3 { margin: 4px 0 0; font-size: 0.9rem; color: var(--text); }
+.lab-methodology p { margin: 0; }
+.lab-methodology ul { margin: 0; padding-left: 18px; display: grid; gap: 4px; }
+.lab-methodology code { display: inline-block; font-family: var(--font-mono); font-size: 0.74rem; padding: 3px 6px; background: var(--bg); border: 1px solid var(--border); border-radius: 5px; overflow-wrap: anywhere; }
+@media (max-width: 900px) {
+  .market-choice-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 560px) {
+  .market-choice-card { padding: 14px; }
+  .market-choice-head { gap: 8px; }
+  .decision-pill { white-space: normal; }
+}

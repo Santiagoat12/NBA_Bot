@@ -156,6 +156,56 @@ preflight, el fingerprint, el baseline (incluida la incompatibilidad por
 o linaje se muestran por separado en alertas propias, no se ocultan dentro del
 banner ni se convierten en texto tranquilizador.
 
+## Selección estadística automatizada por mercado (Fase 19)
+
+El **Laboratorio de modelos** compara automáticamente, por cada mercado, el
+modelo vigente con alternativas sencillas (Poisson, Binomial negativa, Normal
+truncada, Gamma-Poisson, calibración Platt cuando hay datos suficientes y la
+referencia de mercado M0 de dos lados) sobre oportunidades canónicas emitidas
+con líneas/cuotas reales, linaje pre-emisión y resultados R8 verificados. No
+usa líneas sintéticas para decidir ni exige que el usuario elija distribución
+o pesos.
+
+- La probabilidad vigente evaluada es `predictions.p_model` registrada al
+  emitir. El laboratorio antiguo basado en `model_lab` queda como aproximación
+  histórica (evaluaba `p_over` con líneas sintéticas `.5`, sin mezcla de
+  mercado) y la interfaz ya no lo presenta como si fuera el modelo servido.
+- La política `market_selection_policy_v1` es conservadora y está congelada
+  antes del holdout: split cronológico train/validación/holdout, Brier pareado
+  como métrica primaria con bootstrap agrupado por partido, Log Loss/ECE como
+  seguridad, un único challenger por mercado y Bonferroni entre los 8
+  mercados en el holdout. El holdout se consulta una vez y queda registrado en
+  un ledger local; si no hay resultados R8 suficientes se responde
+  `evidencia_insuficiente` y se conserva el modelo vigente.
+- Las decisiones posibles por mercado son: conservar el vigente, candidato
+  superior en validación pendiente de confirmación, candidato confirmado en
+  evaluación reservada elegible para promoción, evidencia insuficiente o
+  comparación inválida por calidad/linaje. Una confirmación solo registra una
+  propuesta local separada: no cambia pesos, modelo servido, `active_weights`,
+  trial, apuestas ni baseline.
+- El evaluador abre la base en solo lectura y la ejecución real debe hacerse
+  sobre una copia consistente creada con la API de backup de SQLite. El
+  fingerprint del modelo servido y el SHA del evaluador se registran por
+  separado; la evaluación no modifica `models/`, `collectors/`, `utils/` ni
+  `config.py` y no altera exclusiones de fingerprint.
+- En la ejecución real de Fase 19 sobre staging (copia consistente del
+  2026-12-18) la cobertura fue: 1.515 filas crudas del fingerprint vigente,
+  404 oportunidades canónicas, 45 con M0 de dos lados y linaje, 0 resultados
+  R8 confirmados, 45 pendientes y 1 jornada; los 8 mercados devolvieron
+  `evidencia_insuficiente`. Se documenta como hallazgo de motor servido (sin
+  corregirlo en esta fase) que `_stat_weight` aplica un tope efectivo de 0.25
+  que deja sin efecto práctico parte de `MARKET_STAT_WEIGHTS`/`MAX_STAT_WEIGHT`;
+  cualquier corrección aislada requerirá fingerprint, trial y evaluación
+  propios.
+
+Metodología completa, definiciones, parámetros, artefactos y límites:
+[docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md). Comando local
+(escribiendo solo artefactos locales ignorados por Git):
+
+```bash
+python tools/market_selection.py --db data/nba_quant_v3.sqlite --output-dir data/market_evaluations
+```
+
 ## Prueba prospectiva, baseline y límites
 
 - **No activación implícita.** Arrancar la API, refrescar cuotas, abrir el
@@ -200,9 +250,9 @@ Comandos ejecutados en el entorno de desarrollo (Python 3.12.3, WSL Ubuntu
 24.04; Windows con Node.js y Microsoft Edge headless para E2E):
 
 ```bash
-# Suite Python completa (476 pruebas en el entorno de desarrollo; en un clon
-# limpio sin la copia privada del baseline: 472 passed, 4 skipped, 2 warnings
-# de deprecación de dependencias: Starlette/httpx y opentelemetry._logs)
+# Suite Python completa (494 pruebas en el entorno de desarrollo; 1 warning
+# esperado de dependencia Starlette/httpx). En un clon limpio sin la copia
+# privada del baseline, las 4 pruebas que la requieren se omiten automáticamente.
 python -m pytest -o addopts="" -q --no-header
 
 # Pruebas puras/UI/E2E JavaScript (cada archivo debe salir con código 0)
@@ -213,6 +263,8 @@ node tests/pick_schedule.test.cjs
 node tests/observability_ux.test.cjs
 node tests/phase17_ui_e2e.test.cjs
 node tests/phase18_ui_e2e.test.cjs
+node tests/phase19_ui_e2e.test.cjs
+node tests/market_selection_ui.test.cjs
 node tests/layout_e2e.test.cjs
 ```
 
@@ -246,6 +298,8 @@ de resultados económicos.
 - [GUIA_4.3.md](GUIA_4.3.md): guía de uso, estados, límites y verificación.
 - [docs/EJEMPLOS_SANITIZADOS.md](docs/EJEMPLOS_SANITIZADOS.md): ejemplos de
   respuestas y comandos con marcadores seguros (sin tokens ni datos privados).
+- [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md): selección
+  automática por mercado, modelo servido, política, artefactos y límites.
 - [docs/TYPOGRAPHY.md](docs/TYPOGRAPHY.md): decisión tipográfica y activos
   locales.
 - [docs/ACTIVE_WEIGHTS_DECISION.md](docs/ACTIVE_WEIGHTS_DECISION.md):

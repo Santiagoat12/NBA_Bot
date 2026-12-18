@@ -71,6 +71,26 @@ y texto; advertencias y revisión usan ámbar. Filtros, probabilidad, EV, Alpha 
 ranking usan el acento cian/dorado. Cada estado conserva texto, icono o patrón y
 etiquetas accesibles además del color.
 
+## Laboratorio de selección por mercado (Fase 19)
+
+Abre **Laboratorio de modelos** para ver, por cada mercado, qué distribución usa
+hoy el bot, qué alternativas se compararon, la cobertura de datos (oportunidades
+canónicas, M0 válido de dos lados, resultados R8 confirmados, exclusiones,
+partidos y jornadas), la evidencia de mejora, la decisión automática y qué falta
+para el siguiente paso. Las métricas y la metodología están en detalles
+desplegables. El botón **Ejecutar evaluación** requiere el token local y solo
+guarda un artefacto local en `data/market_evaluations` (ignorado por Git); no
+modifica pesos, modelo servido, `active_weights`, trial, apuestas ni baseline.
+
+La política conservadora `market_selection_policy_v1` compara sobre resultados
+R8 verificados, usa Brier pareado con bootstrap agrupado por partido, Log
+Loss/ECE como seguridad y una única consulta al holdout reservado con control
+de multiplicidad entre mercados. Si no hay resultados suficientes devuelve
+**Evidencia insuficiente** y conserva el modelo vigente; no inventa ganador ni
+tablas. Las líneas sintéticas `.5` del backtest no participan en la decisión.
+Consulta [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md) para el
+detalle completo.
+
 ## Trial, preflight y baseline
 
 - El banner principal muestra, cuando el trial no está activado: “Modo
@@ -117,8 +137,9 @@ python -m pytest -o addopts="" -q --no-header
 Las pruebas JavaScript/E2E se ejecutan con Node.js en Windows y Microsoft Edge
 headless (`slate_logic.test.cjs`, `theme_ux.test.cjs`,
 `typography_ux.test.cjs`, `pick_schedule.test.cjs`,
-`observability_ux.test.cjs`, `phase17_ui_e2e.test.cjs`,
-`phase18_ui_e2e.test.cjs` y `layout_e2e.test.cjs`). Usan SQLite temporal,
+`observability_ux.test.cjs`, `market_selection_ui.test.cjs`,
+`phase17_ui_e2e.test.cjs`, `phase18_ui_e2e.test.cjs`,
+`phase19_ui_e2e.test.cjs` y `layout_e2e.test.cjs`). Usan SQLite temporal,
 proveedores simulados y datos de ejemplo; no necesitan credenciales reales ni
 registran apuestas ficticias en una base real. Consulta el
 [README.md](README.md) para el detalle de comandos, instalación limpia y

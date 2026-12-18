@@ -1,19 +1,19 @@
 const MARKET_ES={player_points:"Puntos",player_rebounds:"Rebotes",player_assists:"Asistencias",player_threes:"Triples",player_pra:"PRA",player_pr:"Puntos + Rebotes",player_pa:"Puntos + Asistencias",player_ra:"Rebotes + Asistencias",moneyline:"Ganador",spread:"Hándicap",total:"Total puntos",team_total:"Total del equipo"};
 /* v4.2: local price shopping, international verification and model evidence. */
-const research={offset:0,total:0,sequence:0,timer:null,poll:null,coverage:null,lab:null};
+const research={offset:0,total:0,sequence:0,timer:null,poll:null,coverage:null,selection:null};
 Object.assign(TAB_TITLES,{
  books:['Cuotas & Casas','Cuatro fuentes de Colombia · contratos idénticos · referencia internacional separada'],
  games:['Ganador & Spread','Elo + fuerza ajustada por rivales · distribución Normal / Student-t · modo papel'],
- lab:['Laboratorio de modelos','Familias por mercado · evaluación temporal · sin promesas de rentabilidad']
+ lab:['Laboratorio de modelos','Selección automática por mercado · evidencia R8 verificada · sin promesas de rentabilidad']
 });
-document.querySelector('.workspace').insertAdjacentHTML('beforeend',"\n<section class=\"tab-panel\" id=\"tab-books\">\n <div class=\"research-heading\"><div><span class=\"eyebrow\">PRECIO Y COBERTURA</span><h2>La misma apuesta. Cuatro casas.</h2><p>Compara jugador, mercado, línea y lado idénticos. Una celda vacía indica que no hay una cuota comparable.</p></div><span class=\"pill cyan\" id=\"quote-age\">Sin snapshot</span></div>\n <div id=\"book-coverage\" class=\"book-coverage-grid\"></div>\n <div class=\"reference-panel\"><div><strong>Referencia internacional</strong><p class=\"xs muted\">Pinnacle y otras casas · Betano extranjero no sustituye a Betano Colombia.</p><span id=\"odds-quota\" class=\"xs mono\"></span></div>\n <div class=\"reference-actions\"><button class=\"btn primary\" id=\"reference-refresh\" onclick=\"verifyReference()\">Verificar ML / spread / total · ≤3 créditos</button><select id=\"reference-event\" aria-label=\"Partido para verificar props\"><option value=\"\">Selecciona partido de Odds API</option></select><button class=\"btn\" id=\"reference-props\" onclick=\"verifyReference(true)\">Verificar props del partido · ≤5 créditos</button></div></div>\n <div class=\"research-toolbar\"><input id=\"quote-query\" type=\"search\" placeholder=\"Jugador o partido…\" oninput=\"scheduleQuoteLoad()\" aria-label=\"Buscar cuotas\"><select id=\"quote-market\" onchange=\"loadQuoteBoard(true)\" aria-label=\"Mercado de cuotas\"><option value=\"\">Todos los mercados</option><option value=\"props\">Player props</option><option value=\"games\">Partidos</option></select><span class=\"xs muted mono\" id=\"quote-count\"></span></div>\n <div class=\"card\"><p class=\"xs muted scroll-hint\" style=\"padding:12px 14px 0;margin:0;\">En pantallas estrechas, desliza horizontalmente dentro de la tabla para ver todas las casas y columnas.</p><div class=\"table-wrap quote-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Tabla de cuotas con desplazamiento horizontal\"><table class=\"quote-table\"><thead><tr><th>Partido / Jugador</th><th>Mercado · Línea</th><th>BetPlay</th><th>Rushbet</th><th>Betano CO</th><th>Stake CO</th><th>Mejor precio</th><th>Referencia internacional</th><th>Registro</th></tr></thead><tbody id=\"quote-board-body\"><tr><td colspan=\"8\" class=\"empty\">Cargando comparación…</td></tr></tbody></table></div><div class=\"pager\"><button class=\"btn\" id=\"quote-prev\" onclick=\"pageQuotes(-1)\">Anterior</button><span id=\"quote-page\" class=\"xs mono\"></span><button class=\"btn\" id=\"quote-next\" onclick=\"pageQuotes(1)\">Siguiente</button></div></div>\n</section>\n<section class=\"tab-panel\" id=\"tab-games\"><div class=\"research-heading\"><div><span class=\"eyebrow\">EQUIPOS NBA</span><h2>Ganador, margen y total</h2><p>Elo, fuerza ajustada por rivales y distribuciones de margen. Precios locales reales y proyecciones en papel.</p></div><span class=\"pill paper\">Estudio · 0 COP</span></div><div id=\"game-model-summary\"></div><div class=\"slate-grid\" id=\"game-projections\"><div class=\"empty\">Entrena el laboratorio para generar proyecciones.</div></div></section>\n<section class=\"tab-panel\" id=\"tab-lab\"><div class=\"research-heading\"><div><span class=\"eyebrow\">EVIDENCIA POR MERCADO</span><h2>Que los datos elijan la familia.</h2><p>Pesos ajustados con jornadas anteriores y evaluación en fechas posteriores. Menor Brier y log-loss indican mejores probabilidades.</p></div><button class=\"btn primary\" id=\"model-train\" onclick=\"trainModels()\">Reevaluar modelos</button></div><div class=\"research-notice\" id=\"model-job\">Cargando comparación…</div><div id=\"model-lab-body\"></div>\n<div class=\"card research-reading\"><h3>Qué sustenta esta comparación</h3><p>Los modelos de conteo separan volumen y acierto. La selección exige probabilidades bien evaluadas y resultados futuros; un estudio no prueba que una familia gane siempre.</p><a href=\"https://jds-online.org/journal/JDS/article/1440/info\" target=\"_blank\" rel=\"noopener\">Modelo NBA de intentos y aciertos</a><a href=\"https://researchportal.bath.ac.uk/en/publications/corrigendum-to-machine-learning-for-sports-betting-should-model-s/\" target=\"_blank\" rel=\"noopener\">Calibración en apuestas NBA · leer corrección</a><a href=\"https://the-odds-api.com/sports-odds-data/bookmaker-apis.html\" target=\"_blank\" rel=\"noopener\">Cobertura oficial de Odds API</a></div></section>\n");
+document.querySelector('.workspace').insertAdjacentHTML('beforeend',"\n<section class=\"tab-panel\" id=\"tab-books\">\n <div class=\"research-heading\"><div><span class=\"eyebrow\">PRECIO Y COBERTURA</span><h2>La misma apuesta. Cuatro casas.</h2><p>Compara jugador, mercado, línea y lado idénticos. Una celda vacía indica que no hay una cuota comparable.</p></div><span class=\"pill cyan\" id=\"quote-age\">Sin snapshot</span></div>\n <div id=\"book-coverage\" class=\"book-coverage-grid\"></div>\n <div class=\"reference-panel\"><div><strong>Referencia internacional</strong><p class=\"xs muted\">Pinnacle y otras casas · Betano extranjero no sustituye a Betano Colombia.</p><span id=\"odds-quota\" class=\"xs mono\"></span></div>\n <div class=\"reference-actions\"><button class=\"btn primary\" id=\"reference-refresh\" onclick=\"verifyReference()\">Verificar ML / spread / total · ≤3 créditos</button><select id=\"reference-event\" aria-label=\"Partido para verificar props\"><option value=\"\">Selecciona partido de Odds API</option></select><button class=\"btn\" id=\"reference-props\" onclick=\"verifyReference(true)\">Verificar props del partido · ≤5 créditos</button></div></div>\n <div class=\"research-toolbar\"><input id=\"quote-query\" type=\"search\" placeholder=\"Jugador o partido…\" oninput=\"scheduleQuoteLoad()\" aria-label=\"Buscar cuotas\"><select id=\"quote-market\" onchange=\"loadQuoteBoard(true)\" aria-label=\"Mercado de cuotas\"><option value=\"\">Todos los mercados</option><option value=\"props\">Player props</option><option value=\"games\">Partidos</option></select><span class=\"xs muted mono\" id=\"quote-count\"></span></div>\n <div class=\"card\"><p class=\"xs muted scroll-hint\" style=\"padding:12px 14px 0;margin:0;\">En pantallas estrechas, desliza horizontalmente dentro de la tabla para ver todas las casas y columnas.</p><div class=\"table-wrap quote-table-wrap\" tabindex=\"0\" role=\"region\" aria-label=\"Tabla de cuotas con desplazamiento horizontal\"><table class=\"quote-table\"><thead><tr><th>Partido / Jugador</th><th>Mercado · Línea</th><th>BetPlay</th><th>Rushbet</th><th>Betano CO</th><th>Stake CO</th><th>Mejor precio</th><th>Referencia internacional</th><th>Registro</th></tr></thead><tbody id=\"quote-board-body\"><tr><td colspan=\"8\" class=\"empty\">Cargando comparación…</td></tr></tbody></table></div><div class=\"pager\"><button class=\"btn\" id=\"quote-prev\" onclick=\"pageQuotes(-1)\">Anterior</button><span id=\"quote-page\" class=\"xs mono\"></span><button class=\"btn\" id=\"quote-next\" onclick=\"pageQuotes(1)\">Siguiente</button></div></div>\n</section>\n<section class=\"tab-panel\" id=\"tab-games\"><div class=\"research-heading\"><div><span class=\"eyebrow\">EQUIPOS NBA</span><h2>Ganador, margen y total</h2><p>Elo, fuerza ajustada por rivales y distribuciones de margen. Precios locales reales y proyecciones en papel.</p></div><span class=\"pill paper\">Estudio · 0 COP</span></div><div id=\"game-model-summary\"></div><div class=\"slate-grid\" id=\"game-projections\"><div class=\"empty\">Entrena el laboratorio para generar proyecciones.</div></div></section>\n<section class=\"tab-panel\" id=\"tab-lab\">\n <div class=\"research-heading lab-heading\"><div><span class=\"eyebrow\">SELECCIÓN ESTADÍSTICA POR MERCADO</span><h2>Qué modelo usa hoy y qué evidencia lo respalda.</h2><p>El sistema compara alternativas sobre las mismas oportunidades y resultados R8 verificados, sin pedirte que elijas distribuciones ni pesos. Aquí ves la decisión por mercado, la fecha de los datos y qué falta para el siguiente paso.</p></div><div class=\"lab-actions\"><button class=\"btn primary\" id=\"model-train\" onclick=\"runMarketSelection()\">Ejecutar evaluación</button></div></div>\n <div class=\"research-notice\" id=\"model-job\">Cargando evaluación de selección…</div>\n <div class=\"lab-run-meta\" id=\"lab-run-meta\"></div>\n <div id=\"model-lab-body\" class=\"lab-market-list\"></div>\n <details class=\"card lab-method-details\" id=\"lab-method-details\"><summary>Metodología, política y límites de la evaluación</summary><div id=\"lab-methodology\" class=\"lab-methodology\"></div></details>\n <div class=\"card research-reading\"><h3>Qué sustenta esta comparación</h3><p>La decisión usa Brier pareado como métrica primaria y Log Loss/ECE como seguridad, con bootstrap agrupado por partido y una única consulta al holdout reservado. Un resultado favorable no demuestra rentabilidad ni garantiza que el modelo gane siempre; la promoción operativa es un paso separado y explícito.</p><a href=\"https://jds-online.org/journal/JDS/article/1440/info\" target=\"_blank\" rel=\"noopener\">Modelo NBA de intentos y aciertos</a><a href=\"https://researchportal.bath.ac.uk/en/publications/corrigendum-to-machine-learning-for-sports-betting-should-model-s/\" target=\"_blank\" rel=\"noopener\">Calibración en apuestas NBA · leer corrección</a><a href=\"https://the-odds-api.com/sports-odds-data/bookmaker-apis.html\" target=\"_blank\" rel=\"noopener\">Cobertura oficial de Odds API</a></div>\n</section>\n");
 for(const [id,iconName,label] of [['books','wallet','Cuotas & Casas'],['games','basketball','Ganador & Spread'],['lab','flask','Laboratorio modelos']]){
  const button=document.createElement('button');button.className='sb-item';button.dataset.tab=id;button.type='button';
  button.innerHTML='<span class="sb-item-left">'+iconSvg(iconName)+'<span>'+label+'</span></span>';
  button.addEventListener('click',()=>switchTab(id));document.querySelector('.sb-nav').append(button);
 }
 const priorSwitchTab=switchTab;
-switchTab=function(tab){priorSwitchTab(tab);if(tab==='books'){loadCoverage();loadQuoteBoard()}if(tab==='lab')loadModelLab();if(tab==='games')loadGameProjections()};
+switchTab=function(tab){priorSwitchTab(tab);if(tab==='books'){loadCoverage();loadQuoteBoard()}if(tab==='lab')loadMarketSelection();if(tab==='games')loadGameProjections()};
 async function copyPredictionId(id){try{await navigator.clipboard.writeText(id);toast('ID del pronóstico copiado.')}catch(_){toast('ID: '+id)}}
 function renderPickQuotes(p){
  const row=state.rows.find(r=>r.match_key===p.match_key && r.market===p.market_code && Number(r.line)===Number(p.line) && normPlayer(r)===normPlayer(p));
@@ -66,31 +66,69 @@ async function verifyReference(props=false){
   await Promise.all([loadCoverage(),loadQuoteBoard()]);
  }catch(err){toast('No se pudo verificar: '+err.message,'error')}finally{button.disabled=false}
 }
-function metricValue(v,digits=4){return v==null?'—':Number(v).toFixed(digits)}
-function modelTable(values,labels){
- const rows=Object.entries(values||{});
- return '<p class="xs muted scroll-hint">En pantallas estrechas, desliza horizontalmente dentro de la tabla para ver todas las columnas.</p><div class="table-wrap" tabindex="0" role="region" aria-label="Tabla de modelos con desplazamiento horizontal"><table><thead><tr><th>Familia</th><th>Brier ↓</th><th>Log-loss ↓</th><th>ECE ↓</th><th>Clasificación</th><th>Muestra</th></tr></thead><tbody>'+rows.map(([n,m])=>'<tr><td>'+esc(labels?.[n]||n)+'</td><td class="mono">'+metricValue(m.brier)+'</td><td class="mono">'+metricValue(m.log_loss)+'</td><td class="mono">'+metricValue(m.ece)+'</td><td class="mono">'+metricValue(m.accuracy_pct,1)+'%</td><td class="mono">'+m.n+'</td></tr>').join('')+'</tbody></table></div>';
+function renderSelectionMethodology(vm) {
+  const d = vm.methodologyDetails || {};
+  const policy = (research.selection && research.selection.policy) || {};
+  const served = vm.servedCatalog || {};
+  const safety = Array.isArray(d.safety) ? d.safety.map(x => `<li>${esc(x)}</li>`).join('') : '';
+  const promotion = Array.isArray(d.promotion) ? d.promotion.map(x => `<li>${esc(x)}</li>`).join('') : '';
+  const markets = Object.entries(served.markets || {}).map(([code, m]) =>
+    `<li><b>${esc(m.label)}</b>: ${esc(m.distribution_label)}. Peso base MARKET_STAT_WEIGHTS=${esc(m.base_market_stat_weight)}; ${esc(m.active_weights_status)}</li>`
+  ).join('');
+  const copy = vm.sourceCopy || {};
+  const prior = vm.priorHoldoutConsultations || {};
+  const copyLine = copy && copy.kind
+    ? '<p><b>Copia evaluada:</b> ' + esc(copy.copy_filename || '—') + ' · tipo ' + esc(copy.kind)
+      + ' · creada ' + esc(copy.created_at_utc || '—') + ' UTC · SHA-256 <code>' + esc(copy.sha256 || '—') + '</code>'
+      + (copy.integrity_check ? ' · integrity_check=' + esc(copy.integrity_check) : '') + '</p>'
+    : '';
+  const priorLine = '<p><b>Consultas previas de holdout registradas:</b> ' + esc(prior.previous_consulted_windows ?? 0) + '. '
+    + esc(prior.note || '') + '</p>';
+  return '<h3>Cómo decide el sistema (política ' + esc(vm.policyVersion || '—') + ')</h3>'
+    + copyLine + priorLine
+    + '<p><b>Métrica primaria:</b> ' + esc(d.primary || policy.primary_metric || '—') + '</p>'
+    + '<p><b>Seguridad:</b></p><ul>' + safety + '</ul>'
+    + '<p><b>Dependencia:</b> ' + esc(d.dependence || '—') + '</p>'
+    + '<p><b>Comparaciones múltiples:</b> ' + esc(d.multiplicity || '—') + '</p>'
+    + '<p><b>Suficiencia:</b> ' + esc(d.sufficiency || '—') + '</p>'
+    + '<p><b>Degradación/contradicción:</b> ' + esc(d.degradation || '—') + '</p>'
+    + '<p><b>Espacio de probabilidad:</b> ' + esc(d.probabilitySpace || 'conditional_on_no_push') + '. ' + esc(d.pushPolicy || '') + '</p>'
+    + '<p><b>Líneas:</b> ' + esc(vm.lineSourceText) + ' ' + esc(d.lineSources || '') + '</p>'
+    + '<p><b>Promoción separada (no automática):</b></p><ul>' + promotion + '</ul>'
+    + '<h3>Modelo servido por mercado (sin cambios en esta fase)</h3><ul>' + markets + '</ul>'
+    + '<p class="xs muted">' + esc((served.markets && Object.values(served.markets)[0] || {}).effective_weight_note || '') + '</p>'
+    + '<p><b>Reproducir la evaluación (solo lectura):</b> <code>python tools/market_selection.py --db data/nba_quant_v3.sqlite --output-dir data/market_evaluations</code>. No cambia pesos, modelo servido, active_weights, trial, apuestas ni baseline.</p>';
 }
-async function loadModelLab(){
+async function loadMarketSelection(){
  try{
-  const data=await fetchJson('/api/analytics/model-lab');if(!data)return;research.lab=data;
+  const data=await fetchJson('/api/analytics/market-selection');if(!data)return;research.selection=data;
   const job=data.job||{},button=document.getElementById('model-train');
-  button.disabled=!!job.running;button.textContent=job.running?'Evaluando…':'Reevaluar modelos';
-  document.getElementById('model-job').textContent=job.running?job.message:(data.current?'Evaluación del código actual. Los pesos solo cambian si superan el criterio temporal.':'Reevalúa los modelos para disponer de evidencia del código actual.');
-  const props=data.props,panels=Object.entries(props?.markets||{}).map(([m,r])=>{
-   const weights=Object.entries(r.active_weights||{}).map(([n,w])=>(props.labels[n]||n)+' '+Math.round(w*100)+'%').join(' · ');
-   return '<article class="model-panel"><div class="model-panel-head"><div><h3>'+esc(MARKET_ES[m]||m)+'</h3><p>'+esc(weights)+'</p></div><span class="pill '+(r.ensemble_promoted?'a':'paper')+'">'+(r.ensemble_promoted?'Ensamble evaluado':'Actual conservado')+'</span></div><p>Ajuste: '+r.train_n+' observaciones hasta '+esc(r.train_through)+' · Evaluación: '+r.test_n+' en '+r.test_days+' jornadas posteriores.</p>'+modelTable(r.candidate_metrics,props.labels)+'<p style="margin-top:12px">'+esc(r.line_source)+'</p></article>';
-  });
-  if(data.teams?.metrics&&Object.keys(data.teams.metrics).length)panels.push('<article class="model-panel"><div class="model-panel-head"><div><h3>Equipos · ganador y margen</h3><p>'+data.teams.history_games+' partidos oficiales · '+data.teams.test_n+' evaluados después del corte</p></div><span class="pill paper">Modo papel</span></div>'+modelTable(data.teams.metrics,data.teams.labels)+'<p style="margin-top:12px">MAE margen: '+metricValue(data.teams.margin_mae,2)+' puntos · MAE total: '+metricValue(data.teams.total_mae,2)+' puntos. Sin cuotas históricas.</p></article>');
-  document.getElementById('model-lab-body').innerHTML=panels.join('')||'<div class="card empty">Pulsa Reevaluar modelos para comparar las familias con tus game logs actuales. No consume créditos de Odds API.</div>';
-  clearTimeout(research.poll);if(job.running)research.poll=setTimeout(loadModelLab,2000);
- }catch(err){document.getElementById('model-job').textContent='No se pudo cargar el laboratorio: '+err.message}
+  button.disabled=!!job.running;button.textContent=job.running?'Evaluando…':'Ejecutar evaluación';
+  const vm=MarketSelectionLogic.buildViewModel(data);
+  let jobText;
+  if(job.running) jobText=job.message||'Evaluando…';
+  else if(job.stage==='done') jobText=job.message||'Evaluación terminada.';
+  else if(job.error) jobText=(job.message||'No se pudo completar la evaluación.')+' ('+job.error+')';
+  else if(vm.hasArtifact) jobText='Evaluación local disponible. Cualquier promoción de modelo sigue siendo un paso separado y explícito.';
+  else jobText='Aún no hay evaluación guardada. Pulsa Ejecutar evaluación para comparar mercados sobre datos congelados.';
+  document.getElementById('model-job').textContent=jobText;
+  const runBits=[esc(vm.metaLine)];
+  if(vm.runId) runBits.push('<span class="mono xs">run '+esc(vm.runId)+'</span>');
+  if(vm.hasArtifact && !vm.matchesCurrent) runBits.push('<span class="pill paper">Evaluación de otra versión del modelo; vuelve a ejecutar</span>');
+  document.getElementById('lab-run-meta').innerHTML=runBits.join(' · ');
+  document.getElementById('model-lab-body').innerHTML=MarketSelectionLogic.renderLabHtml(vm);
+  document.getElementById('lab-methodology').innerHTML=renderSelectionMethodology(vm);
+  clearTimeout(research.poll);if(job.running)research.poll=setTimeout(loadMarketSelection,2000);
+ }catch(err){document.getElementById('model-job').textContent='No se pudo cargar la evaluación de selección: '+err.message}
 }
-async function trainModels(){
+async function runMarketSelection(){
  if(!getToken()){openTokenModal();return}
- document.getElementById('model-train').disabled=true;
- try{await fetchJson('/api/analytics/model-lab/train',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({max_players:150})});await loadModelLab()}
- catch(err){toast('No se pudo iniciar: '+err.message,'error');document.getElementById('model-train').disabled=false}
+ const button=document.getElementById('model-train');button.disabled=true;button.textContent='Evaluando…';
+ try{
+  await fetchJson('/api/analytics/market-selection/run',{method:'POST'});
+  toast('Evaluación iniciada sobre datos congelados; no modifica pesos ni modelo servido.');
+  await loadMarketSelection();
+ }catch(err){toast('No se pudo iniciar: '+err.message,'error');button.disabled=false;button.textContent='Ejecutar evaluación'}
 }
 async function loadGameProjections(){
  try{
