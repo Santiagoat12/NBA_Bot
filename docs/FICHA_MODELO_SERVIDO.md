@@ -48,9 +48,18 @@ analysis = apply_trial_policy(analysis, trial_state)  # solo presentación/estad
      revisión (`forced_review`) y advierten sobre minutos/rotación.
    - Mercado unilateral (`ALLOW_ONE_SIDED_PROPS=true` por defecto): se permite
      como observación/pick en revisión (Tier C, `needs_review=True`,
-     `devig_method="unpaired_implied_anchor"`, `market_style="one_sided"`). El
-     laboratorio de selección excluye estos mercados de M0 y de la mezcla
-     final; los conserva en la población elegible sin M0 de la política v2.
+     `devig_method="unpaired_implied_anchor"`, `market_style="one_sided"`,
+     `anchor_kind="observational_implied_no_margin"`) y el motor **siempre** lo
+     bloquea para stake (`stake=0`, `bettable=false`,
+     `signal_status="REVIEW_BLOCKED"`) aunque `BLOCK_NEEDS_REVIEW_STAKE=false`;
+     no se tocó el registro manual en `api/server.py`. Su ancla es la
+     implícita cruda acotada, sin margen conocido: probabilidad/EV son
+     diagnósticos condicionados a un ancla observacional, no probabilidades
+     justas; no se aplica `ONE_SIDED_MARGIN * 0.5` (nota de corrección en
+     `docs/NOTAS_CORRECCION_FASE19_B.md`). El laboratorio de selección excluye
+     estos mercados de M0 y de la mezcla final; los conserva en la población
+     elegible sin M0 de la política v3 y reporta los contrastes sin M0 con y
+     sin estas filas (`market_style_filter`).
    - `utils/rotation.py::scoped_injuries` (~72-88) usa el reporte del evento si
      está enviado, con fallback sólo si es más reciente que `report_at`.
 
@@ -181,7 +190,10 @@ analysis = apply_trial_policy(analysis, trial_state)  # solo presentación/estad
      ~642-721): remuestrea partidos/bloques de samples o usa chi-cuadrado para
      std y normal para media con `n_eff`; no cambia la probabilidad puntual
      `p_final`, sólo calcula `edge_se`, `edge_p05/p95` y `prob_mean` para
-     revisión/riesgo.
+     revisión/riesgo. **P2 documentado sin corregir:** `volatility_scale`
+     (minutos volátiles) amplía `edge_se` (`std(edges) * max(1, volatility_scale)`)
+     pero no `edge_p05`/`edge_p95`, que siguen siendo percentiles empíricos del
+     bootstrap; no se modificó en cierre B.
 
 6. **Ajustes deportivos antes de la mezcla**
    - **Rotación/lesiones**: ver punto 1-2; `build_rotation_context` (rival no;
@@ -227,8 +239,16 @@ analysis = apply_trial_policy(analysis, trial_state)  # solo presentación/estad
      overround >1, `[0.05,1]` si <1; si margen ~0 devuelve normalizado);
      `p_mkt_over/under` = promedio arithmetic de las probabilidades no-vig de
      las casas con par; `n_books` = casas únicas. Sin par (unilateral) usa
-     implícita cruda acotada `[0.03,0.95]`/`[0.03,0.97]` y
-     `devig_method="unpaired_implied_anchor"`; no inventa M0.
+     implícita cruda acotada `[0.03,0.95]`/`[0.03,0.97]` como ancla
+     **observacional sin margen conocido**
+     (`anchor_kind="observational_implied_no_margin"`,
+     `raw_market_implied_probability` conserva la implícita cruda; dos lados:
+     `anchor_kind="power_no_vig_two_way"`), con
+     `devig_method="unpaired_implied_anchor"` y `avg_vig=0.0`; no inventa M0 ni
+     aplica `ONE_SIDED_MARGIN * 0.5`. `CHANGELOG_v4.2.3.md` afirmaba lo
+     contrario y se corrige en `docs/NOTAS_CORRECCION_FASE19_B.md` sin
+     reescribir el changelog histórico. `config.ONE_SIDED_MARGIN=0.07` queda sin
+     efecto (solo inicializa el fallback `avg_vig` que se sobrescribe con 0.0).
    - **Transformación**: `scan`/`logit(p)` (~127-146) recorta `p` a
      `[1e-6, 1-1e-6]`; `sigmoid(x)`; `blend_log_odds(p_stat, p_market, w_stat)`
      recorta `w_stat` a `[0,1]` y devuelve
@@ -300,7 +320,7 @@ pick; el evaluador Fase 19 reconstruye alternativas sólo desde ese payload.
 | **Motor servido** (`models/hybrid_engine.py`, `models/quant_v4.py`, `models/distributions.py`) | Probabilidad final `predictions.p_model` por pick emitido | Líneas reales registradas al emitir; `p_market` Power no-vig | Sí, log-odds con `w_eff` acotado | Servido en API/UI y producción |
 | **Backtest** (`models/backtest.py::run_walk_forward_backtest`) | Walk-forward point-in-time sobre `player_stats` cacheados; evalúa `p_over` de la distribución estadística con `project_minutes_and_rate` | **Líneas sintéticas** `floor(0.5×media+0.5×mediana)+0.5` (`.5` para evitar push), sin cuotas reales | **No** | Diagnóstico histórico de proyección/distribución; no prueba superioridad vs mercado, no ROI, no decisión Fase 19 |
 | **Laboratorio antiguo** (`models/model_lab.py`, endpoint `/api/analytics/model-lab`) | Torneo retrospectivo sobre snapshots simplificados/game logs; `train_registry`; candidatos `current/poisson/negative_binomial/normal/empirical` | **Líneas sintéticas .5**; sin cuotas reales | **No**; sólo `p_over` de una distribución | Deprecado (`deprecated_approximation=True` en `api/research_routes.py::lab`, ~150-164); `current` en Puntos coincide con `normal` vía `over_under_probability` |
-| **Evaluador Fase 19** (`tools/market_selection.py`, v2) | Compara `predictions.p_model` emitido vs candidatos reconstruidos en payload congelado y vs M0 sobre oportunidades canónicas con linaje/R8 | Líneas/cuotas reales al emitir; excluye sintéticas | Sí en challenger final con M0 y `stat_weight` registrado; contrastes sin M0 separados | Laboratorio API `/api/analytics/market-selection`; sólo propone/decide, no cambia producción |
+| **Evaluador Fase 19** (`tools/market_selection.py`, v3 exploratoria) | Compara `predictions.p_model` emitido vs candidatos reconstruidos en payload congelado y vs M0 sobre oportunidades canónicas con linaje/R8 en desarrollo (train/validación) | Líneas/cuotas reales al emitir; excluye sintéticas | Sí en contraste con M0 y `stat_weight` registrado; contrastes sin M0 separados con/sin unilaterales; holdout sin métricas en cierre B | Laboratorio API `/api/analytics/market-selection`; sólo compara/explora, no confirma ni cambia producción |
 
 ### Configuración declarada vs consumida vs desconectada
 
@@ -313,11 +333,11 @@ pick; el evaluador Fase 19 reconstruye alternativas sólo desde ese payload.
 | `MAX_STAT_WEIGHT` | 0.52 | Consumido dentro de `_stat_weight` y `elif` bonos, pero luego `min(0.25, MAX_STAT_WEIGHT, w)` | Inoperante en la práctica frente a 0.25 |
 | `STABLE_ROLE_STAT_WEIGHT_BONUS` | 0.0 | Sumado en `_stat_weight` si rol estable; con 0.0 no aporta; el tope 0.25 también limitaría | Consumido pero nulo |
 | `LOW_SAMPLE_MAX_STAT_WEIGHT` | 0.22 | `_stat_weight` si `is_low_sample` o `return_from_injury` (antes del 0.25) | Efectivo (<=0.22) |
-| `LIQUIDITY_STAT_PENALTY` | 0.04 | `_stat_weight`: resta `0.04×min(5, n_books-1)` | Efectivo |
+| `LIQUIDITY_STAT_PENALTY` | 0.04 | `_stat_weight`: resta `LIQUIDITY_STAT_PENALTY * max(0, min(5, n_books) - 1)` = `0.04 * max(0, min(5, n_books) - 1)` (máximo 4 reducciones: n_books=6+ resta 0.16) | Efectivo |
 | `MIN_STAT_WEIGHT` | 0.15 | `_stat_weight` piso y `_adverse_selection_weight` piso | Efectivo (rango final `[0.15, 0.25]`) |
-| `ADVERSE_SELECTION_GAP` / `STREAK_GAP` / `WARN_GAP` / `DAMPING` | 0.18 / 0.18 / 0.22 / 2.5 | `_adverse_selection_weight` | Efectivo. Nota: el docstring de `_adverse_selection_weight` menciona umbral de racha 0.24, pero `config.ADVERSE_SELECTION_STREAK_GAP` vale 0.18 y el código consume ese valor; la nota histórica 0.24 no coincide con la configuración actual. |
+| `ADVERSE_SELECTION_GAP` / `STREAK_GAP` / `WARN_GAP` / `DAMPING` | 0.18 / 0.18 / 0.22 / 2.5 | `_adverse_selection_weight` | `ADVERSE_SELECTION_GAP=0.18` efectivo; `ADVERSE_SELECTION_STREAK_GAP=0.18` es **igual** al umbral general, por lo que la excepción por racha es **inoperante** (nunca cambia el umbral). El docstring de `_adverse_selection_weight` menciona 0.24, valor que no coincide con la configuración ni con el código; no se modificó el docstring/código en cierre B, se documenta la discrepancia. |
 | `MAX_TOTAL_ADJUSTMENT` / `MAX_STAR_ABSENCE_ADJUSTMENT` | 0.15 / 0.22 | Tope de proyección total (`role_elevation=="high"` permite 1.22) | Efectivo |
-| `COMBINED_EMPIRICAL_MAX_WEIGHT` | 0.55 | `models/distributions.py` usa literal `min(0.55, arr.size/30.0)` | Declarado no consumido (mismo valor numérico) |
+| `COMBINED_EMPIRICAL_MAX_WEIGHT` | 0.55 | `models/distributions.py` usa literal `min(0.55, arr.size/30.0)`; no lee la constante de `config` | **Sin consumidor** (declarado no consumido; coincide numéricamente por casualidad) |
 | `USE_BAYESIAN_GP` (implícito `dist_extra["use_bayesian_gp"]`) | Siempre `True` en `project_minutes_and_rate` | `over_under_probability` para Rebotes/Asistencias/Triples fallback | Efectivo; `negative_binomial_over_under` queda como rama si se pasa `False` fuera de producción |
 
 ## 4. Fórmula de mezcla, pesos efectivos y relación con M0
@@ -343,15 +363,19 @@ a no-push.
 
 - `_stat_weight` (`models/hybrid_engine.py:591-610`):
   `base = MARKET_STAT_WEIGHTS[stat_key]` (0.30–0.36; fallback `WEIGHT_STATS=0.45`),
-  `w = base - 0.04·min(5, max(0, n_books-1))`; si muestra baja o regreso de
+  `w = base - 0.04 * max(0, min(5, n_books) - 1)` (penalización por libros con
+  **máximo 4 reducciones**, `n_books>=6` resta 0.16; la fórmula escrita previa
+  `0.04·min(5, n_books-1)` era incorrecta); si muestra baja o regreso de
   lesión `w = min(w, 0.22)`; si rol estable `w = min(0.52, w + 0.0)` (bonus
   actual 0); retorno `max(0.15, min(0.25, 0.52, w))`.
-- `_adverse_selection_weight`: si `gap=|p_stat-p_mkt| > umbral` (0.18; para
-  `side=="over"` con racha `over_hits_l5>=4` o `streak>=5` y
-  `proj>1.04×line` se usa `config.ADVERSE_SELECTION_STREAK_GAP`, que en
-  `config.py` también vale 0.18 aunque el docstring mencione 0.24), `w_eff =
-  max(0.15, min(w_base, w_base/(1+2.5·(gap-umbral))))`.
-  `adverse_selection_risk` se marca si `gap>=ADVERSE_SELECTION_WARN_GAP=0.22`.
+- `_adverse_selection_weight`: si `gap=|p_stat-p_mkt| > umbral` (0.18), `w_eff =
+  max(0.15, min(w_base, w_base/(1+2.5·(gap-umbral))))`. Para `side=="over"` con
+  racha `over_hits_l5>=4` o `streak>=5` y `proj>1.04×line` el código intenta usar
+  `ADVERSE_SELECTION_STREAK_GAP`, pero esa constante vale **0.18 igual que
+  `ADVERSE_SELECTION_GAP`**, de modo que la excepción por racha es
+  **inoperante**; el docstring menciona 0.24, discrepancia documentada sin
+  cambiar el comportamiento. `adverse_selection_risk` se marca si
+  `gap>=ADVERSE_SELECTION_WARN_GAP=0.22`.
 - Por tanto, para los mercados de props, `w_eff ∈ [0.15, 0.25]` (el valor
   concreto depende de libros, muestra/lesión y brecha). Rangos por mercado
   antes de selección adversa (`_stat_weight`; con libros 1..6):
@@ -439,8 +463,12 @@ incondicional sin etiquetar la transformación `p_uncond=p_cond×(1-p_push)`.
 - `utils/model_identity.py::model_fingerprint` recorre `models/*.py`,
   `collectors/*.py`, `utils/*.py` (sólo archivos `.py` de primer nivel, no
   subdirectorios) y `effective_config_values()` (variables mayúsculas de
-  `config.py` no excluidas: excluye secretos/URLs/hosts/rutas de DB,
-  schedulers/scrapers/live tracking etc. según `_EXCLUDED`).
+  `config.py` no excluidas por `_EXCLUDED`, excluyendo además cualquier nombre
+  con prefijo `ODDS_API_`). La lista completa y exacta de variables cubiertas
+  (86) y excluidas (31 de `_EXCLUDED` + 4 `ODDS_API_*`) está en
+  [docs/FINGERPRINT_Y_OPERACION.md](FINGERPRINT_Y_OPERACION.md); cambiar
+  cualquier valor cubierto durante un experimento cambia el fingerprint y
+  pausa recomendaciones (`state=changed`) sin cerrar ni reescribir el trial.
 - El diff `9a42bd4..99d39ab` (Fase 19 publicada) contiene 13 archivos:
   `GUIA_4.3.md`, `README.md`, `api/research_routes.py`,
   `api/static/index.html`, `api/static/market_selection_logic.js` (nuevo),
@@ -454,9 +482,15 @@ incondicional sin etiquetar la transformación `p_uncond=p_cond×(1-p_push)`.
   cambió (`a3d944…`). El evaluador usa `evaluation_code_sha256` (SHA de
   `tools/market_selection.py`), `policy_definition_sha256` y
   `dataset_digest` propios, sin alterar exclusiones del fingerprint del modelo.
-- Los cambios documentales/código de este cierre (v2 del evaluador, wrapper
-  offline, pruebas y docs) se mantienen igualmente fuera de las carpetas
-  cubiertas por `model_fingerprint`; no se tocó `config.py` ni pesos.
+- Los cambios del evaluador (v3 exploratoria en cierre B, wrapper offline,
+  pruebas y docs) se mantienen fuera de las carpetas cubiertas por
+  `model_fingerprint`. En cierre B, Parte II sí modifica únicamente
+  `models/hybrid_engine.py` (comentario de ancla unilateral, marca
+  observacional, bloqueo unilateral incondicional y campos nuevos
+  `payload_contract_v2`), por lo que el fingerprint de bytes de `models/`
+  cambia (`18e5b61d…` → `fa23b05f…` en checkout) sin alterar `p_final`, EV,
+  Tier, pesos, `_EXCLUDED` ni `config.py`; no se hizo rebaseline ni se
+  sincronizó staging. Ver `docs/NOTAS_CORRECCION_FASE19_B.md`.
 
 ## 7. Disponibilidad, push y ajustes posteriores
 
@@ -477,3 +511,19 @@ incondicional sin etiquetar la transformación `p_uncond=p_cond×(1-p_push)`.
   (`classify_tier`), `needs_review`/bloqueo, `kelly_uncertainty_haircut`,
   `compute_alpha_score` y stake; no existe recalibración ni reemplazo de
   `p_final` antes de guardar `predictions.p_model` y snapshot `picks`.
+- **Contrato de payload v2 (cierre B)**: se añaden campos nuevos sin cambiar
+  los antiguos: `payload_contract_version="payload_contract_v2"`,
+  `p_stat_over_full_precision`, `p_stat_under_full_precision`,
+  `p_market_over_full_precision`, `p_market_under_full_precision`,
+  `w_base_full_precision`, `w_eff_full_precision`,
+  `push_probability_full_precision`, `projection_full_precision`,
+  `std_full_precision`, `n_books`, `anchor_kind`,
+  `raw_market_implied_probability` y `raw_market_implied_prob_pct`, en pick y
+  `candidate_audit` cuando se calculan. Las filas históricas conservan su
+  contrato; no se inventa precisión retrospectiva. La regresión dorada
+  confirma que `p_final`, EV y Tier no cambian en dos lados ni en un lado, y
+  que el único cambio intencional es el bloqueo unilateral incondicional
+  (`stake=0`, no `BETTABLE`) cuando `BLOCK_NEEDS_REVIEW_STAKE=false`; si ese
+  bloqueo evita consumir exposición acumulada, el stake de señales posteriores
+  del mismo ciclo puede subir como efecto esperado de riesgo, nunca por cambio
+  de probabilidades.

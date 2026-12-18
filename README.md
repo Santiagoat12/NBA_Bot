@@ -618,5 +618,14 @@ presentan como funcionalidades activas.
   preflight de solo lectura y activación explícita.
 - [docs/AUDIT_FASE6_FINDINGS.md](docs/AUDIT_FASE6_FINDINGS.md): hallazgos de
   auditoría sobre preparación prospectiva, linaje y variables.
+- [docs/NOTAS_CORRECCION_FASE19_B.md](docs/NOTAS_CORRECCION_FASE19_B.md):
+  correcciones documentales del motor/ancla unilateral y `payload_contract_v2`.
+- [docs/FINGERPRINT_Y_OPERACION.md](docs/FINGERPRINT_Y_OPERACION.md): listas
+  exactas de variables cubiertas/excluidas por el fingerprint y advertencia
+  operativa.
+- [docs/DAILY_RUNBOOK.md](docs/DAILY_RUNBOOK.md): runbook diario sanitizado
+  (refresh, recolección/reevaluación con copia consistente y schedulers).
+- [docs/PRE_FREEZE_CHECKLIST.md](docs/PRE_FREEZE_CHECKLIST.md): checklist
+  previo al congelamiento/rebaseline/activación (no ejecutado aquí).
 - [AUDIT_CONTEXT.md](AUDIT_CONTEXT.md) y [RESEARCH_MODELS_v4.2.md](RESEARCH_MODELS_v4.2.md):
   contexto histórico de auditoría e investigación.
