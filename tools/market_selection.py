@@ -15,13 +15,21 @@ Core principles
 * Candidate probabilities are reconstructed ONLY from frozen issue payloads
   and registered distribution formulas. No current odds, later snapshots or
   future information are used.
-* Selection uses chronological train/validation/holdout blocks. Hyper-
-  parameters/calibration never see the holdout; the holdout is consulted once
-  per market/candidate/window and recorded in a local ledger (repeated runs
-  with identical data reuse the archived result instead of treating the
-  holdout as fresh).
+* v3 (cierre B) evaluates ONLY development (train + validation) in
+  EXPLORATORY mode. The holdout performance is closed in this block: no
+  Brier/LogLoss/ECE/calibration/projection metric is computed or shown for the
+  holdout. Confirmatory results are disabled until a sufficiency simulation
+  exists; the fixed finite window protocol is prepared and BLOCKED.
+* Selection uses one shared chronological match-day partition across all
+  populations/markets. A future confirmatory window would have immutable start
+  and end dates, a single consultation recorded in a ledger independent of
+  candidate/predictor, and inherits any consumption recovered (or declared
+  indeterminate) from v1/v2 ledgers/artifacts. New policy/candidate keys never
+  erase a consumed window.
 * The output is a decision, not an automatic promotion. No weights, served
-  model, trial, bets or DB state are changed by this module.
+  model, trial, bets or DB state are changed by this module. Runtime-root is
+  supported so old emissions can be evaluated with the identity/config that
+  produced them.
 """
 from __future__ import annotations
 
@@ -44,9 +52,38 @@ from urllib.parse import quote
 import numpy as np
 from scipy import optimize
 
+def _bootstrap_runtime_root() -> Optional[Path]:
+    """Resolve an explicit runtime-root before importing config/models/utils.
+
+    The wrapper preloads runtime-root modules, but the evaluator CLI must work
+    on its own too. The root is verified (exists + config.py/models/utils) and
+    placed first on sys.path so the predictive identity/config comes from the
+    runtime that produced the emissions being evaluated.
+    """
+    raw = os.environ.get("NBA_RUNTIME_ROOT")
+    for idx, arg in enumerate(list(sys.argv[1:])):
+        if arg == "--runtime-root" and idx + 2 <= len(sys.argv[1:]):
+            raw = sys.argv[idx + 2]
+        elif arg.startswith("--runtime-root="):
+            raw = arg.split("=", 1)[1]
+    if not raw:
+        return None
+    root = Path(raw).expanduser().resolve()
+    if not root.is_dir() or not (root / "config.py").is_file() or not (root / "models").is_dir() or not (root / "utils").is_dir():
+        raise SystemExit(f"--runtime-root inválido o incompleto: {root}")
+    if str(root) not in sys.path:
+        sys.path.insert(0, str(root))
+    os.environ.setdefault("NBA_RUNTIME_ROOT", str(root))
+    return root
+
+
+_RUNTIME_ROOT = _bootstrap_runtime_root()
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
-    sys.path.insert(0, str(_ROOT))
+    if _RUNTIME_ROOT is None:
+        sys.path.insert(0, str(_ROOT))
+    else:
+        sys.path.append(str(_ROOT))
 
 import config  # noqa: E402
 from models.distributions import (  # noqa: E402
@@ -67,16 +104,28 @@ from storage.lineage_provenance import (  # noqa: E402
     build_classification_context,
     classify_prediction_row,
 )
-from utils.model_identity import model_fingerprint  # noqa: E402
+from utils.model_identity import (  # noqa: E402
+    effective_config_sha256,
+    model_fingerprint,
+)
 
-POLICY_VERSION = "market_selection_policy_v2"
+POLICY_VERSION = "market_selection_policy_v3"
 LEGACY_POLICY_VERSION = "market_selection_policy_v1"
+PREVIOUS_POLICY_VERSION = "market_selection_policy_v2"
 LEGACY_POLICY_DEFINITION_SHA256 = "c39e706fdfb195f465faba19bc3a59b1947089134f3f3925c07c42c978e23dc7"
-ARTIFACT_SCHEMA_VERSION = "market_selection_artifact_v2"
-LEDGER_SCHEMA_VERSION = "market_selection_holdout_ledger_v2"
-HOLDOUT_LEDGER_FILENAME = "holdout_ledger_v2.json"
-PROMOTION_REGISTRY_FILENAME = "promotion_proposals_v2.json"
+PREVIOUS_POLICY_DEFINITION_SHA256 = "8dbde803331f062b1e79ce8d9fe982177d78049993a26db8325da7c910cc0d29"
+ARTIFACT_SCHEMA_VERSION = "market_selection_artifact_v3"
+LEDGER_SCHEMA_VERSION = "market_selection_holdout_ledger_v3"
+HOLDOUT_LEDGER_FILENAME = "holdout_ledger_v3.json"
+PREVIOUS_HOLDOUT_LEDGER_FILENAME = "holdout_ledger_v2.json"
+PROMOTION_REGISTRY_FILENAME = "promotion_proposals_v3.json"
+PREVIOUS_PROMOTION_REGISTRY_FILENAME = "promotion_proposals_v2.json"
 LEGACY_HOLDOUT_LEDGER_FILENAME = "holdout_ledger.json"
+COMPARISON_LABEL = "exploratorio"
+HOLDOUT_PERFORMANCE_ENABLED = False
+CONFIRMATORY_EVALUATION_ENABLED = False
+CONFIRMATORY_SUFFICIENCY_SIMULATION_AVAILABLE = False
+MAX_CONFIRMATORY_WINDOWS = 2
 
 MARKETS: Tuple[str, ...] = (
     "player_points",
@@ -150,9 +199,12 @@ VALIDATION_CONFIDENCE = 0.95
 CALIBRATION_MIN_FIT_ROWS = 20
 PLATT_L2 = 0.05
 BOOTSTRAP_HOLDOUT_CONFIDENCE = 1.0 - (HOLDOUT_FAMILY_ALPHA / HOLDOUT_MARKET_COUNT)
+ALPHA_PER_MARKET_WINDOW = HOLDOUT_FAMILY_ALPHA / (HOLDOUT_MARKET_COUNT * MAX_CONFIRMATORY_WINDOWS)
+CONFIRMATORY_BOOTSTRAP_CONFIDENCE = 1.0 - ALPHA_PER_MARKET_WINDOW
 
 STATUS_LABELS = {
-    "conservar_modelo_vigente": "Conservar modelo vigente",
+    "conservar_modelo_vigente": "Conservar modelo vigente (comparación exploratoria de desarrollo)",
+    "candidato_superior_validacion_exploratorio": "Candidato superior en validación (exploratorio; confirmación deshabilitada)",
     "candidato_superior_validacion_pendiente_confirmacion": "Candidato superior en validación; pendiente de confirmación",
     "candidato_confirmado_evaluacion_reservada_elegible_promocion": "Candidato confirmado en evaluación reservada; elegible para promoción",
     "evidencia_insuficiente": "Evidencia insuficiente",
@@ -305,6 +357,26 @@ def source_git_commit() -> Optional[str]:
     return None
 
 
+def predictive_runtime_identity() -> Dict[str, Any]:
+    """Identity/config of the predictive runtime that labels emitted rows.
+
+    When ``--runtime-root`` is active, config/models/utils are loaded from that
+    verified root so old emissions are compared with the identity that
+    produced them, never silently reinterpreted as the new checkout model.
+    """
+    cfg_file = Path(getattr(config, "__file__", "") or "").resolve()
+    cfg_root = cfg_file.parent
+    runtime_root = _RUNTIME_ROOT.resolve() if _RUNTIME_ROOT else None
+    return {
+        "served_model_fingerprint": model_fingerprint(),
+        "effective_config_sha256": effective_config_sha256(),
+        "config_root": str(cfg_root),
+        "runtime_root": str(runtime_root) if runtime_root else None,
+        "runtime_root_requested": bool(runtime_root),
+        "runtime_root_verified": bool(runtime_root is not None and cfg_root == runtime_root),
+    }
+
+
 def served_model_catalog() -> Dict[str, Any]:
     """Describe the actually served per-market model from code/config.
 
@@ -429,35 +501,45 @@ def served_model_catalog() -> Dict[str, Any]:
 def selection_policy() -> Dict[str, Any]:
     return {
         "policy_version": POLICY_VERSION,
+        "comparison_label": COMPARISON_LABEL,
         "status_labels": dict(STATUS_LABELS),
         "primary_metric": (
-            "Diferencia pareada de Brier Score (candidato - vigente) en probabilidad final condicional a no-push, "
-            "sobre filas WON/LOST R8 verificadas. Negativa favorece al candidato. En holdout exige IC bootstrap "
-            f"al {BOOTSTRAP_HOLDOUT_CONFIDENCE*100:.4f}% (Bonferroni sobre {HOLDOUT_MARKET_COUNT} mercados) "
-            "completamente por debajo de 0."
+            "Comparación exploratoria de desarrollo (solo train/validación, nunca holdout): diferencia pareada de "
+            "Brier Score (candidato - vigente) en probabilidad final condicional a no-push sobre filas WON/LOST R8 "
+            "verificadas. Negativa favorece al candidato. Sin simulación de suficiencia y sin ventana confirmatoria "
+            "operativa, ninguna comparación se presenta como confirmatoria."
         ),
         "safety_metrics": [
-            "Log Loss pareado: el punto debe ser <= 0 y el extremo superior del IC 95% <= +0.01 (tolerancia de no degradación).",
-            "ECE (10 bins) del candidato <= ECE del vigente + 0.01 en la misma población emparejada.",
+            "Log Loss pareado exploratorio: el punto debe ser <= 0 y el extremo superior del IC 95% <= +0.01 en validación.",
+            "ECE (10 bins) del candidato <= ECE del vigente + 0.01 en la misma población emparejada de validación.",
             "Cobertura de candidato reportada; si falta en filas emparejadas se reduce la intersección y se informa la pérdida.",
-            "Sin ROÍ ni hit rate en la regla de decisión.",
+            "Sin ROI ni hit rate en la regla de decisión.",
+            "Ninguna métrica de desempeño del bloque holdout se calcula ni se muestra en este bloque.",
         ],
         "validation_selection": (
-            "Un único challenger por mercado: se evalúan candidatos de distribución disponibles (excluyendo familias "
-            "idénticas al vigente) y Platt si hay datos suficientes; se ordena por Brier pareado de validación y solo "
-            "pasa a holdout el mejor que cumpla superioridad Brier (IC95% < 0) y seguridad (LogLoss/ECE). "
-            "La calibración Platt usa ajuste walk-forward en validación y reajuste solo con train+val antes del holdout."
+            "Etiquetado exploratorio: se evalúan candidatos de distribución disponibles (excluyendo familias idénticas "
+            "al vigente) y Platt si hay datos suficientes; se ordena por Brier pareado de validación sobre la partición "
+            "cronológica compartida. La calibración Platt usa ajuste walk-forward en validación solo con train+val. "
+            "El resultado es exploratorio y no habilita promoción ni consulta de holdout; la confirmación permanece "
+            "deshabilitada hasta que exista una simulación de suficiencia aprobada."
         ),
         "policy_lineage": {
-            "supersedes": LEGACY_POLICY_VERSION,
+            "supersedes": PREVIOUS_POLICY_VERSION,
+            "previous_policy_version": PREVIOUS_POLICY_VERSION,
+            "previous_policy_definition_sha256": PREVIOUS_POLICY_DEFINITION_SHA256,
+            "legacy_policy_version": LEGACY_POLICY_VERSION,
             "legacy_policy_definition_sha256": LEGACY_POLICY_DEFINITION_SHA256,
             "change_summary": (
-                "v2 corrige el acoplamiento de poblaciones de v1: las comparaciones que no requieren M0 "
-                "(calibración Platt sobre p_model, vigente vs componente estadístico y distribuciones crudas vs "
-                "componente estadístico del vigente) se evalúan sobre oportunidades elegibles con resultado sin "
-                "exigir M0; las comparaciones con M0 y los challengers de distribución mezclados para producción "
-                "se restringen a la intersección con M0 válido de dos lados. Añade tabla de cobertura cruzada "
-                "resolución x M0 y usa ledger/registro v2 separados para no sobrescribir artefactos v1."
+                "v3 (cierre B) convierte toda comparación en exploratoria de desarrollo y cierra el desempeño del "
+                "holdout (sin Brier/LogLoss/ECE/calibración/projection_metrics/gráficos de holdout). Usa una única "
+                "partición cronológica compartida por mercados y poblaciones; añade contrato de ventana confirmatoria "
+                "finita preparado y BLOQUEADO (fechas inmutables, consulta única, registro independiente de candidato "
+                "y predictor, herencia de consumos v1/v2 y bloqueo por consumo indeterminado); identifica completo "
+                "el procedimiento archivado (política, evaluador, runtime, candidato, parámetros, digests y semilla); "
+                "propaga persist a toda escritura; etiqueta el ancla unilateral como observacional sin cambiar su "
+                "cálculo; reporta sensibilidad unilateral en contrastes sin M0; hace consistente la captura de la API "
+                "mediante copia SQLite backup API con metadatos; y fusiona candidate_audit+pick en observaciones con "
+                "procedencia y conflictos. No cambia pesos, probabilidades servidas, trial, baseline ni holdout."
             ),
         },
         "comparison_populations": {
@@ -466,7 +548,7 @@ def selection_policy() -> Dict[str, Any]:
                     "Oportunidades canónicas diagnostic/prospective del fingerprint vigente que pasan emisión "
                     "prepartido, payload congelado íntegro, incumbente válido, lado/línea, linaje pre-emisión y "
                     "verificación de resultado (las pendientes se reportan; las WON/LOST R8 se usan para métricas "
-                    "en validation). No exige M0."
+                    "exploratorias en validación). No exige M0."
                 ),
                 "participants": [
                     "served (predictions.p_model)",
@@ -480,7 +562,7 @@ def selection_policy() -> Dict[str, Any]:
                     "raw_distribution - current_stat (misma población emparejada por contraste)",
                 ],
                 "m0_required": False,
-                "holdout": "No se consulta holdout para estos contrastes de desarrollo/validación.",
+                "holdout": "No se consulta ni evalúa desempeño del holdout en este bloque.",
             },
             "con_requisito_m0": {
                 "definition": (
@@ -497,47 +579,93 @@ def selection_policy() -> Dict[str, Any]:
                     "M0 es la referencia de mercado; los challengers de distribución que aspiran a producción se "
                     "definen mezclados con M0 usando el stat_weight congelado y por tanto no son construibles sin M0."
                 ),
+                "holdout": "No se consulta ni evalúa desempeño del holdout en este bloque.",
             },
         },
         "comparison_procedure": (
-            "Dos contrastes separados con la misma población para todos los participantes de cada contraste: "
-            "(a) sin requisito M0 sobre oportunidades elegibles con resultado (comparaciones de calibración y "
-            "componentes/distribuciones crudas); (b) con M0 sobre la intersección con M0 válido (referencia M0 y "
-            "challengers finales mezclados para la decisión de promoción). Cada fila emparejada requiere ambos "
-            "participantes disponibles; se reportan cobertura, pérdidas e intersección. Bootstrap de diferencias "
-            "pareadas remuestreando partidos completos (match_key), semilla fija y número de remuestreos registrado."
+            "Una sola partición cronológica de jornadas (misma asignación train/val/holdout) compartida por todos "
+            "los mercados y por las poblaciones con y sin M0. Toda comparación es exploratoria y solo usa desarrollo: "
+            "métricas en validación sobre filas emparejadas; train solo para ajustes previos (Platt). El bloque holdout "
+            "se reporta únicamente en conteos/cobertura y nunca produce métricas de desempeño en este bloque. Bootstrap "
+            "de diferencias pareadas remuestreando partidos completos (match_key), semilla fija y número de remuestreos "
+            "registrado. Se reportan contrastes sin M0 con todas las filas y excluyendo market_style=one_sided."
         ),
         "dependence": (
             "Las observaciones del mismo partido comparten ritmo, lesiones y resultado; el bootstrap agrupa por match_key. "
-            "Los días de partido definen los bloques cronológicos y se reportan partidos/jornadas/jugadores independientes. "
-            "La dependencia residual entre jornadas (equipos en back-to-back, forma temporal, misma temporada) no se "
-            "elimina con el bootstrap por partido; los bloques cronológicos y la validación walk-forward de Platt "
-            "mitigan fuga temporal, pero los IC no modelan correlación serial entre jornadas."
+            "Con 2 a 10 partidos el bootstrap por partido tiene muy pocas composiciones posibles y NO se presenta como "
+            "inferencia confirmatoria. Los días de partido definen los bloques cronológicos y se reportan "
+            "partidos/jornadas/jugadores independientes; la dependencia residual entre jornadas (back-to-back, forma, "
+            "misma temporada) no se elimina con el bootstrap por partido."
         ),
         "multiplicity_control": (
-            "Secuencia: selección de un solo challenger con validación (sin mirar holdout) y, si pasa, una única prueba "
-            f"en holdout por mercado. Entre los {HOLDOUT_MARKET_COUNT} mercados se aplica Bonferroni: "
-            f"alpha_familia={HOLDOUT_FAMILY_ALPHA}, alpha_por_mercado={HOLDOUT_FAMILY_ALPHA/HOLDOUT_MARKET_COUNT:.5f}; "
-            "el IC de Brier en holdout se calcula a esa confianza ajustada."
+            "En este bloque no hay consultas confirmatorias. Plan preregistrado para ventanas confirmatorias futuras: "
+            f"alfa familia={HOLDOUT_FAMILY_ALPHA}; Bonferroni entre {HOLDOUT_MARKET_COUNT} mercados y "
+            f"MAX_CONFIRMATORY_WINDOWS={MAX_CONFIRMATORY_WINDOWS} ventanas disjuntas planificadas => "
+            f"alfa_por_mercado_y_ventana={ALPHA_PER_MARKET_WINDOW:.6f}; confianza bootstrap de dos colas "
+            f"{CONFIRMATORY_BOOTSTRAP_CONFIDENCE*100:.4f}%. Cada ventana consume su cupo; los consumos heredados "
+            "de v1/v2 y las ventanas ya consumidas cuentan contra el presupuesto; no hay reasignación de alfa ni "
+            "optional stopping, y una ventana que se solape con fechas consumidas o indeterminadas no puede ser "
+            "confirmatoria."
         ),
         "splits": {
-            "method": "chronological_match_day_blocks",
+            "method": "shared_chronological_match_day_blocks_60_20_20",
             "ratios": dict(SPLIT_RATIOS),
+            "shared_across_populations": True,
+            "shared_across_markets": True,
             "selection_splits": list(SELECTION_SPLITS),
             "holdout_split": HOLDOUT_SPLIT,
             "test_used_for_tuning": False,
             "minimum_days_for_three_blocks": 3,
+            "holdout_performance_evaluated": False,
         },
         "sufficiency": (
-            "No se usa un mínimo fijo como garantía ni se trata 'tres bloques' como suficiencia por sí sola. "
-            "Para contraste sin M0 se exige población elegible con linaje congelado, tres bloques cronológicos y "
-            "resultados R8 WON/LOST en train/validación; Platt además exige entradas válidas, >= "
+            "No se usa un mínimo fijo como garantía ni se trata 'tres bloques' como suficiencia por sí sola. En este "
+            "bloque solo se calculan contrastes exploratorios de desarrollo (train/validación): se exige población "
+            "elegible con linaje congelado, tres bloques cronológicos compartidos y resultados R8 WON/LOST en "
+            "train/validación; Platt además exige entradas válidas, >= "
             f"{CALIBRATION_MIN_FIT_ROWS} filas de ajuste con ambas clases y ajuste estrictamente anterior a cada día "
-            "de validación/holdout. Para contraste con M0 y decisión de promoción se exige además intersección con M0 "
-            "de dos lados, train con resultados R8, validación con >=2 clusters de partido y holdout solo se consulta "
-            "cuando tiene resultados R8 y >=2 clusters emparejados; si falta algo o los IC no son calculables se "
-            "responde evidencia_insuficiente. La ausencia de M0 no exime de estos requisitos a Platt."
+            "de validación. Para el contraste con M0 se exige intersección con M0 de dos lados, train con resultados "
+            "R8 y validación con >=2 clusters de partido; si falta algo o los IC no son calculables se responde "
+            "evidencia_insuficiente. La confirmación queda deshabilitada hasta aprobar la simulación de suficiencia."
         ),
+        "confirmatory_protocol": {
+            "enabled": CONFIRMATORY_EVALUATION_ENABLED,
+            "holdout_performance_enabled": HOLDOUT_PERFORMANCE_ENABLED,
+            "status_in_this_block": "blocked",
+            "operational": False,
+            "started": False,
+            "blocked_reasons": [
+                "simulacion_suficiencia_no_disponible",
+                "rebaseline_explicito_no_realizado",
+                "activacion_explicita_trial_no_realizada",
+                "evaluacion_confirmatoria_deshabilitada_en_cierre_b",
+            ],
+            "window_contract": {
+                "immutable_start_end_dates": True,
+                "single_consultation": True,
+                "no_growth_with_new_data": True,
+                "independent_of_candidate_and_predictor": True,
+                "overlap_with_consumed_or_indeterminate_forbidden": True,
+                "alpha_spending": "bonferroni_fixed_max_windows",
+                "max_confirmatory_windows": MAX_CONFIRMATORY_WINDOWS,
+                "alpha_per_market_window": ALPHA_PER_MARKET_WINDOW,
+                "note": (
+                    "Mientras falten condiciones, no se fija ni declara operativa ninguna ventana confirmatoria; el "
+                    "bloqueo incluye simulación de suficiencia, rebaseline explícito y activación explícita del trial."
+                ),
+            },
+        },
+        "sufficiency_simulation_requirements": {
+            "status": "not_run_in_this_block",
+            "integration_point": "CONFIRMATORY_SUFFICIENCY_SIMULATION_AVAILABLE",
+            "required_checks": [
+                "Estructura real de clusters por partido y dependencia entre props del mismo partido (mismo jugador/equipo/evento), no observaciones independientes.",
+                "Cobertura empírica de los intervalos bootstrap y del IC de Brier bajo la estructura de clusters y tamaños de muestra esperados.",
+                "Error tipo I por tamaño de efecto bajo la regla preregistrada (incluyendo multiplicidad entre 8 mercados y ventanas disjuntas).",
+                "Sensibilidad por jornada (días con distinta cantidad de partidos, back-to-backs y dependencia serial entre jornadas).",
+                "Advertencia explícita: con 2 a 10 partidos el bootstrap por partido tiene muy pocas composiciones posibles; no debe presentarse como inferencia confirmatoria.",
+            ],
+        },
         "unresolved_coverage_categories": (
             "resuelta_R8_binaria (WON/LOST verificados), pendiente (sin resultado R8 final), "
             "resuelta_R8_otras (VOID/EXCLUDED verificados), resultado_no_verificado_R8 (resultado registrado sin "
@@ -546,15 +674,66 @@ def selection_policy() -> Dict[str, Any]:
         ),
         "holdout_ledger": {
             "filename": HOLDOUT_LEDGER_FILENAME,
+            "schema_version": LEDGER_SCHEMA_VERSION,
+            "previous_v2_filename": PREVIOUS_HOLDOUT_LEDGER_FILENAME,
             "legacy_v1_filename": LEGACY_HOLDOUT_LEDGER_FILENAME,
             "legacy_v1_preserved": True,
-            "note": "v2 usa un ledger separado; el ledger v1 existente no se sobrescribe ni se reutiliza como ventana v2.",
+            "legacy_v2_preserved": True,
+            "inherits_previous_consumptions": True,
+            "independent_of_candidate_and_predictor": True,
+            "single_consultation": True,
+            "immutable_window_dates": True,
+            "note": (
+                "v3 escribe solo su ledger separado si alguna vez se realiza una consulta confirmatoria (no ocurre en "
+                "este bloque). Lee v1/v2 en modo solo lectura para heredar consumos; cambiar de candidato, política o "
+                "añadir días no limpia un holdout ya observado. Consumos sin fechas reconstruibles son indeterminados "
+                "y bloquean la reutilización confirmatoria."
+            ),
+        },
+        "archived_result_identity": {
+            "components": [
+                "policy_version", "policy_definition_sha256", "evaluation_code_sha256",
+                "served_model_fingerprint", "effective_config_sha256", "market", "candidate_id",
+                "calibrator_parameters", "train_rows_digest", "validation_rows_digest",
+                "holdout_rows_digest", "seed", "bootstrap_samples", "n_bins", "ece_bin_definition",
+            ],
+            "note": "Un cambio en cualquier componente invalida la reutilización y nunca permite reconsumir los mismos datos como nuevos.",
         },
         "degradation_policy": (
-            "Si validación no muestra un challenger elegible se conserva el vigente. Si el holdout no confirma Brier o "
-            "degrada LogLoss/ECE se conserva el vigente. Resultados contradictorios nunca promueven. "
-            "Promoción operativa separada: no se cambian pesos, modelo servido, trial, apuestas ni baseline."
+            "Si validación no muestra un challenger elegible se conserva el vigente. Toda comparación es exploratoria; "
+            "la confirmación y cualquier promoción están deshabilitadas en este bloque. No se cambian pesos, modelo "
+            "servido, active_weights, trial, apuestas ni baseline."
         ),
+        "unilateral_anchor_policy": (
+            "Las filas market_style=one_sided usan la implícita cruda acotada como ancla observacional sin margen "
+            "conocido (anchor_kind=observational_implied_no_margin); su probabilidad y EV son diagnósticos "
+            "condicionados a ese ancla, no probabilidades justas. No se aplica ONE_SIDED_MARGIN*0.5 ni corrección "
+            "numérica; los contrastes sin M0 se reportan con todas las filas y excluyendo unilaterales."
+        ),
+        "target_population": {
+            "evaluated_table": "predictions",
+            "evaluated_population": "emisiones ya seleccionadas/aceptadas (picks/probabilidades emitidas) con linaje y R8",
+            "not_evaluated": "funnel completo de prediction_observations (rechazos y observacionales pre-selección)",
+            "question_answered": (
+                "Entre las señales ya emitidas por el embudo, ¿una alternativa de probabilidad mejora Brier/LogLoss/"
+                "calibración condicional en validación? No evalúa la calidad del enrutamiento, umbrales ni la ventaja "
+                "del embudo frente a no emitir."
+            ),
+            "selection_bias": (
+                "Condicionar a predictions (ya seleccionadas por tiers/needs_review/elegibilidad) trunca la población y "
+                "puede sobreestimar calibración aparente; los rechazos de prediction_observations no se comparan aquí."
+            ),
+            "observations_proposal": {
+                "status": "proposed_not_implemented",
+                "steps": [
+                    "Resolver y enlazar observaciones con observation_lineage_v1 y snapshots congelados por emisión.",
+                    "Deduplicar entre predictions y prediction_observations por outcome_key/partido-jugador-mercado-línea y hora de emisión.",
+                    "Aplicar la misma validación temporal y partición cronológica compartida sin usar holdout en este bloque.",
+                    "Comparar de forma pareada served/current_stat/candidatos sobre la población combinada, reportando por separado aceptadas versus rechazadas y sesgo de selección.",
+                    "Evaluar el contrato de observaciones (probabilidades crudas/calibradas/razón) antes de usar observaciones en métricas.",
+                ],
+            },
+        },
         "probability_space": PROBABILITY_SPACE,
         "push_policy": (
             "Las probabilidades y métricas binarias usan P(ganar | no push) (WON=1, LOST=0); los VOID/push verificados "
@@ -564,9 +743,10 @@ def selection_policy() -> Dict[str, Any]:
         ),
         "lineage_policy": (
             "Población de decisión: populations diagnostic/prospective con provenance verificada y model_fingerprint "
-            "igual al vigente. Filas legacy_imported se reportan aparte y se excluyen de decisiones (sin linaje durable, "
-            "modelos 4.1-4.2 y resultados históricos ESPN de una sola fuente). diagnostic no se denomina prospective. "
-            "Se exige linaje completo a snapshots pre-emisión (roles requeridos, captura<=emisión, hash y fingerprint)."
+            "igual al del runtime activo (ver identity.predictive_runtime). Filas de otros fingerprints se reportan "
+            "como excluidas por fingerprint (no como ausencia de datos). Filas legacy_imported se reportan aparte y se "
+            "excluyen de decisiones. Se exige linaje completo a snapshots pre-emisión (roles requeridos, "
+            "captura<=emisión, hash y fingerprint)."
         ),
         "line_sources": {
             "decision_input": "cuotas y líneas reales registradas al emitir (odds, line, p_market two-way Power no-vig)",
@@ -578,8 +758,10 @@ def selection_policy() -> Dict[str, Any]:
         },
         "promotion": {
             "automatic_promotion": False,
+            "confirmation_enabled": CONFIRMATORY_EVALUATION_ENABLED,
             "requires": [
-                "Estado candidato_confirmado_evaluacion_reservada_elegible_promocion",
+                "Simulación de suficiencia aprobada y ventana confirmatoria operativa no bloqueada",
+                "Estado candidato confirmado en evaluación reservada (no disponible en este bloque)",
                 "Propuesta registrada localmente con run_id, policy_version, fingerprint y dataset digest",
                 "Ciclo de vida de experimento resuelto (sin experimento abierto afectado silenciosamente)",
                 "Revisión explícita del operador y nuevo baseline/trial si corresponde; nunca activación automática",
@@ -590,7 +772,6 @@ def selection_policy() -> Dict[str, Any]:
         "ece_bins": DEFAULT_N_BINS,
         "ece_bin_definition": ECE_BIN_DEFINITION,
     }
-
 
 def policy_definition_sha256() -> str:
     """Hash of the frozen default policy definition (runtime seeds excluded)."""
@@ -870,6 +1051,7 @@ def probability_metrics(
     if probs.size == 0:
         return {
             "n": 0,
+            "comparison_label": COMPARISON_LABEL,
             "brier_score": None,
             "log_loss": None,
             "ece": None,
@@ -890,6 +1072,7 @@ def probability_metrics(
             ece += (item["n"] / probs.size) * abs(item["observed_rate"] - item["mean_probability"])
     return {
         "n": int(probs.size),
+        "comparison_label": COMPARISON_LABEL,
         "brier_score": round(brier, 6),
         "log_loss": round(log_loss, 6),
         "ece": round(float(ece), 6),
@@ -935,6 +1118,8 @@ def paired_loss_differences(
     empty = {
         "candidate": candidate_key,
         "incumbent": incumbent_key,
+        "comparison_label": COMPARISON_LABEL,
+        "evidence_scope": "development_validation_only",
         "n": len(usable),
         "clusters": len({r["cluster"] for r in usable}),
         "cluster_unit": cluster_unit,
@@ -1314,6 +1499,8 @@ def _paired_contrast(
     bootstrap_samples: int,
     seed: int,
     n_bins: int,
+    m0_required: bool = False,
+    market_style_filter: str = "all",
 ) -> Dict[str, Any]:
     pairs: List[Tuple[Mapping[str, Any], float, float]] = []
     for r in rows:
@@ -1328,8 +1515,12 @@ def _paired_contrast(
         "reference_label": CANDIDATE_LABELS.get(reference_id, reference_id),
         "space": space,
         "probability_space": PROBABILITY_SPACE,
-        "m0_required_for_this_contrast": False,
+        "comparison_label": COMPARISON_LABEL,
+        "evidence_scope": "development_validation_only",
+        "market_style_filter": market_style_filter,
+        "m0_required_for_this_contrast": bool(m0_required),
         "used_for_final_promotion": False,
+        "used_for_confirmatory_decision": False,
         "population_rows": population_n,
         "paired_n": len(pairs),
         "paired_clusters": len({str(r.get("match_key") or "") for r, _, _ in pairs if r.get("match_key")}),
@@ -1376,14 +1567,16 @@ def _evaluate_non_m0_contrasts(
     bootstrap_samples: int,
     seed: int,
     n_bins: int,
+    split_days: Optional[Mapping[str, Sequence[str]]] = None,
+    shared_days: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
-    """Contraste de desarrollo/validación sin requisito M0 (policy v2).
+    """Contraste exploratorio de desarrollo/validación sin requisito M0 (v3).
 
-    Todas las filas elegibles (con o sin M0) se dividen cronológicamente por
-    jornada. Las métricas de este bloque usan solo validación; el holdout no se
-    consulta. Platt exige ajuste previo con >= CALIBRATION_MIN_FIT_ROWS filas y
-    ambas clases. Las distribuciones crudas se comparan contra el componente
-    estadístico del vigente (misma población emparejada), no contra M0.
+    Usa la MISMA partición cronológica compartida que el contraste con M0 (no
+    recalcula splits solo con sus días). Las métricas usan solo validación;
+    holdout nunca se evalúa en desempeño. Platt exige ajuste previo con
+    >= CALIBRATION_MIN_FIT_ROWS filas y ambas clases. Reporta contrastes con
+    todas las filas y excluyendo market_style=one_sided.
     """
     rows = []
     for r in eligible_rows:
@@ -1391,12 +1584,18 @@ def _evaluate_non_m0_contrasts(
         local["m0_valid"] = bool(r.get("m0_valid"))
         rows.append(local)
     days = sorted({str(r.get("match_day")) for r in rows if r.get("match_day")})
-    split_days = _split_days(days)
+    if split_days is None:
+        split_days = _split_days(list(shared_days or days))
+    split_days = {name: list(split_days.get(name) or []) for name in ("train", "val", "holdout")}
     has_three_blocks = bool(split_days["train"] and split_days["val"] and split_days["holdout"])
     day_to_split = {day: name for name, values in split_days.items() for day in values}
     for r in rows:
         r["split"] = day_to_split.get(str(r.get("match_day") or ""), "unsplit")
     resolved = [r for r in rows if r.get("status") == "resolved"]
+    val_res_all = [r for r in resolved if r.get("split") == "val"]
+    val_res_excl_one_sided = [
+        r for r in val_res_all if str(r.get("market_style") or "").strip().lower() != "one_sided"
+    ]
     counts = {
         "eligible_rows": len(rows),
         "eligible_with_m0": sum(1 for r in rows if r.get("m0_valid")),
@@ -1405,42 +1604,60 @@ def _evaluate_non_m0_contrasts(
         "resolved_with_m0": sum(1 for r in resolved if r.get("m0_valid")),
         "resolved_without_m0": sum(1 for r in resolved if not r.get("m0_valid")),
         "train_resolved_rows": sum(1 for r in resolved if r.get("split") == "train"),
-        "validation_resolved_rows": sum(1 for r in resolved if r.get("split") == "val"),
+        "validation_resolved_rows": len(val_res_all),
         "holdout_resolved_rows": sum(1 for r in resolved if r.get("split") == "holdout"),
         "validation_clusters": len({
-            str(r.get("match_key") or "") for r in resolved if r.get("split") == "val" and r.get("match_key")
+            str(r.get("match_key") or "") for r in val_res_all if r.get("match_key")
         }),
+        "validation_one_sided_rows": sum(
+            1 for r in val_res_all if str(r.get("market_style") or "").strip().lower() == "one_sided"
+        ),
+        "validation_without_one_sided_rows": len(val_res_excl_one_sided),
+        "validation_two_way_rows": sum(
+            1 for r in val_res_all if str(r.get("market_style") or "").strip().lower() == "two_way"
+        ),
         "match_days": len(days),
     }
     out: Dict[str, Any] = {
         "population": "eligible_sin_requisito_m0",
+        "comparison_label": COMPARISON_LABEL,
+        "evidence_scope": "development_validation_only",
         "m0_required": False,
         "holdout_consulted": False,
+        "holdout_performance_computed": False,
         "units": "oportunidades canónicas diagnostic/prospective del fingerprint vigente",
         "counts": counts,
         "time_cuts": {
             "all_days": days,
+            "shared_split_days": sorted(set(day_to_split)),
             **{name: {"days": list(split_days[name])} for name in ("train", "val", "holdout")},
         },
-        "split_method": "chronological_match_day_blocks_60_20_20",
+        "split_method": "shared_chronological_match_day_blocks_60_20_20",
         "aliases": {},
         "walk_forward_platt_fits": [],
         "contrasts": {},
+        "contrasts_excluding_one_sided": {},
+        "one_sided_sensitivity_note": (
+            "Se reportan los mismos contrastes sin M0 con todas las filas elegibles de validación y excluyendo "
+            "market_style=one_sided. En unilaterales el ancla es la implícita cruda sin margen conocido "
+            "(observacional); su sesgo puede dominar served-current_stat, por lo que la diferencia entre ambos "
+            "bloques debe interpretarse como sensibilidad exploratoria, no como evidencia confirmatoria."
+        ),
         "status": "evidencia_insuficiente",
         "missing": [],
         "note": (
-            "Contrastes sin M0 para calibración/componentes/distribuciones crudas. No sustituyen la confirmación "
-            "de un challenger final mezclado con M0; el holdout reservado no se consulta en este bloque."
+            "Contrastes exploratorios sin M0 para calibración/componentes/distribuciones crudas. No sustituyen la "
+            "confirmación de un challenger final mezclado con M0; el holdout no se consulta ni evalúa en desempeño."
         ),
     }
     if not has_three_blocks:
         out["missing"].append(
-            f"Jornadas elegibles suficientes para separar train/val/holdout (hay {len(days)} jornada(s); "
-            "se requieren al menos 3 bloques cronológicos)."
+            f"Jornadas elegibles suficientes para separar train/val/holdout (hay {len(set(shared_days or days))} "
+            "jornada(s) compartidas; se requieren al menos 3 bloques cronológicos)."
         )
         return out
     train_res = [r for r in resolved if r.get("split") == "train"]
-    val_res = [r for r in resolved if r.get("split") == "val"]
+    val_res = val_res_all
     if not train_res or not val_res:
         out["missing"].append(
             "Resultados R8 verificados WON/LOST en train y validación para contrastes sin M0."
@@ -1487,26 +1704,35 @@ def _evaluate_non_m0_contrasts(
             return _prob(r.get("p_stat_component"))
         return _prob((r.get("raw_probs") or {}).get(key))
 
-    population_n = len(val_res)
-    out["contrasts"]["served_vs_current_stat"] = _paired_contrast(
-        val_res,
-        candidate_id="current_stat", reference_id="served",
-        value_fn=final_value, space="final_condicional_no_push_sin_m0",
-        population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
-    )
-    out["contrasts"]["served_vs_platt"] = _paired_contrast(
-        val_res,
-        candidate_id="platt", reference_id="served",
-        value_fn=final_value, space="final_condicional_no_push_calibracion_sin_m0",
-        population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
-    )
-    for cid in raw_challengers:
-        out["contrasts"][f"raw_{cid}_vs_current_stat"] = _paired_contrast(
-            val_res,
-            candidate_id=cid, reference_id="current_stat",
-            value_fn=raw_value, space="componente_estadistico_crudo_sin_mezcla_m0",
+    def _build_contrasts(population_rows: Sequence[Mapping[str, Any]], filter_label: str) -> Dict[str, Any]:
+        population_n = len(population_rows)
+        blocks: Dict[str, Any] = {}
+        blocks["served_vs_current_stat"] = _paired_contrast(
+            population_rows,
+            candidate_id="current_stat", reference_id="served",
+            value_fn=final_value, space="final_condicional_no_push_sin_m0",
             population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
+            m0_required=False, market_style_filter=filter_label,
         )
+        blocks["served_vs_platt"] = _paired_contrast(
+            population_rows,
+            candidate_id="platt", reference_id="served",
+            value_fn=final_value, space="final_condicional_no_push_calibracion_sin_m0",
+            population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
+            m0_required=False, market_style_filter=filter_label,
+        )
+        for cid in raw_challengers:
+            blocks[f"raw_{cid}_vs_current_stat"] = _paired_contrast(
+                population_rows,
+                candidate_id=cid, reference_id="current_stat",
+                value_fn=raw_value, space="componente_estadistico_crudo_sin_mezcla_m0",
+                population_n=population_n, bootstrap_samples=bootstrap_samples, seed=seed, n_bins=n_bins,
+                m0_required=False, market_style_filter=filter_label,
+            )
+        return blocks
+
+    out["contrasts"] = _build_contrasts(val_res, "all")
+    out["contrasts_excluding_one_sided"] = _build_contrasts(val_res_excl_one_sided, "excluding_one_sided")
     any_pairs = any((block.get("paired_n") or 0) > 0 for block in out["contrasts"].values())
     if any_pairs:
         out["status"] = "contrastes_sin_m0_disponibles"
@@ -1515,6 +1741,101 @@ def _evaluate_non_m0_contrasts(
             "Filas emparejadas con resultado en validación para contrastes sin M0 (componente estadístico/Platt)."
         )
     return out
+
+
+def _holdout_performance_guard() -> bool:
+    """Single guard for any holdout performance computation.
+
+    Deliberately closed in Fase 19 cierre B: no holdout Brier/LogLoss/ECE/
+    calibration/projection/pairwise metric may execute while this returns
+    False. Keeping the guard centralized makes the closure auditable and
+    leaves the integration point for a future, separately approved phase.
+    """
+    return bool(HOLDOUT_PERFORMANCE_ENABLED and CONFIRMATORY_EVALUATION_ENABLED)
+
+
+def _rows_digest(rows: Sequence[Mapping[str, Any]]) -> str:
+    """Stable digest of evaluated rows (identity/features/outcomes, no metrics)."""
+    material = []
+    for r in sorted(rows, key=lambda x: str(x.get("id"))):
+        material.append({
+            "id": r.get("id"),
+            "market": r.get("market"),
+            "match_key": r.get("match_key"),
+            "match_day": r.get("match_day"),
+            "match_style": r.get("market_style"),
+            "side": r.get("side"),
+            "line": r.get("line"),
+            "issued_at": r.get("issued_at"),
+            "start_time": r.get("start_time"),
+            "model_fingerprint": r.get("model_fingerprint"),
+            "model_version": r.get("model_version"),
+            "p_model": r.get("p_model"),
+            "m0": r.get("m0"),
+            "m0_valid": r.get("m0_valid"),
+            "projection": r.get("projection"),
+            "std": r.get("std"),
+            "stat_weight": r.get("stat_weight"),
+            "odds": r.get("odds"),
+            "result": r.get("result"),
+            "result_source": r.get("result_source"),
+            "y": r.get("y"),
+            "status": r.get("status"),
+            "split": r.get("split"),
+        })
+    return _sha256_json(material)
+
+
+def archived_result_identity(
+    *,
+    policy_version: str,
+    policy_definition_sha256: str,
+    evaluator_code_sha256: str,
+    served_model_fingerprint: str,
+    effective_config_sha256: str,
+    market: str,
+    candidate_id: Optional[str],
+    calibrator_parameters: Optional[Mapping[str, Any]],
+    train_rows_digest: str,
+    validation_rows_digest: str,
+    holdout_rows_digest: str,
+    seed: int,
+    bootstrap_samples: int,
+    n_bins: int,
+    ece_bin_definition: str = ECE_BIN_DEFINITION,
+) -> Dict[str, Any]:
+    """Complete procedure identity for reusing an archived result.
+
+    Any change in policy, evaluator, runtime/config, candidate, fitted
+    parameters, train/validation/holdout digests, seed, resamples or bin
+    definition changes the identity, invalidating reuse without making the
+    same data eligible for a fresh consultation.
+    """
+    components = {
+        "policy_version": str(policy_version),
+        "policy_definition_sha256": str(policy_definition_sha256),
+        "evaluator_code_sha256": str(evaluator_code_sha256),
+        "served_model_fingerprint": str(served_model_fingerprint),
+        "effective_config_sha256": str(effective_config_sha256),
+        "market": str(market),
+        "candidate_id": candidate_id,
+        "calibrator_parameters": copy.deepcopy(dict(calibrator_parameters or {})),
+        "train_rows_digest": str(train_rows_digest),
+        "validation_rows_digest": str(validation_rows_digest),
+        "holdout_rows_digest": str(holdout_rows_digest),
+        "seed": int(seed),
+        "bootstrap_samples": int(bootstrap_samples),
+        "n_bins": int(n_bins),
+        "ece_bin_definition": str(ece_bin_definition),
+    }
+    return {
+        **components,
+        "procedure_identity_sha256": _sha256_json(components),
+        "reuse_rule": (
+            "Un cambio en cualquier componente invalida la reutilización del resultado archivado; "
+            "no permite volver a consultar los mismos datos como si fueran nuevos."
+        ),
+    }
 
 
 def _empty_decision(
@@ -1533,10 +1854,13 @@ def _empty_decision(
         "market_label": MARKET_LABELS_ES.get(market, market),
         "status": status_code,
         "status_label": STATUS_LABELS[status_code],
+        "comparison_label": COMPARISON_LABEL,
+        "evidence_scope": "development_exploratory_only",
+        "confirmatory": False,
         "candidate_id": candidate_id,
         "candidate_label": CANDIDATE_LABELS.get(candidate_id) if candidate_id else None,
         "incumbent_retained": incumbent_retained,
-        "promotion_eligible": status_code == "candidato_confirmado_evaluacion_reservada_elegible_promocion",
+        "promotion_eligible": False,
         "reason_codes": list(reason_codes),
         "missing": list(missing),
         "what_next": list(what_next),
@@ -1560,17 +1884,25 @@ def _evaluate_market(
     dataset_digest: str,
     run_id: str,
     now_iso: str,
+    persist: bool = True,
+    shared_split_days: Optional[Mapping[str, Sequence[str]]] = None,
+    shared_days: Optional[Sequence[str]] = None,
+    predictive_runtime: Optional[Mapping[str, Any]] = None,
+    fingerprint_exclusions: Optional[Mapping[str, Any]] = None,
 ) -> Dict[str, Any]:
-    # Split chronological blocks over every eligible issued row (including pending).
-    days = [r["match_day"] for r in base_rows if r.get("match_day")]
-    split_days = _split_days(days)
+    # One chronological partition shared by every population/market. Never
+    # recalculate splits from a candidate/population subset in v3.
+    day_to_split: Dict[str, str] = {}
+    if shared_split_days is not None:
+        split_days = {name: list(shared_split_days.get(name) or []) for name in ("train", "val", "holdout")}
+        day_to_split = {str(day): name for name, values in split_days.items() for day in values}
+        all_days = sorted(set(str(d) for d in (shared_days or list(day_to_split.keys())) if d))
+    else:
+        days_here = sorted({str(r.get("match_day")) for r in base_rows if r.get("match_day")})
+        split_days = _split_days(days_here)
+        day_to_split = {day: name for name, values in split_days.items() for day in values}
+        all_days = sorted(set(days_here))
     has_three_blocks = bool(split_days["train"] and split_days["val"] and split_days["holdout"])
-    split_set = {
-        name: set(values) for name, values in split_days.items()
-    }
-    day_to_split = {
-        day: name for name, values in split_days.items() for day in values
-    }
     for row in base_rows:
         row["split"] = day_to_split.get(str(row.get("match_day") or ""), "unsplit")
 
@@ -1613,9 +1945,18 @@ def _evaluate_market(
     }
     population_counts = Counter(r.get("population") for r in base_rows)
     split_summary = {name: split_counts(name) for name in ("train", "val", "holdout")}
+    train_rows = [r for r in base_rows if r.get("split") == "train"]
+    val_rows = [r for r in base_rows if r.get("split") == "val"]
+    holdout_rows = [r for r in base_rows if r.get("split") == "holdout"]
+    train_digest = _rows_digest(train_rows)
+    validation_digest = _rows_digest(val_rows)
+    holdout_digest = _rows_digest(holdout_rows)
+    runtime = dict(predictive_runtime or {})
     common_entry: Dict[str, Any] = {
         "market": market,
         "market_label": MARKET_LABELS_ES.get(market, market),
+        "comparison_label": COMPARISON_LABEL,
+        "evidence_scope": "development_exploratory_only",
         "served_model": {
             "distribution_families_observed": dict(sorted(family_counts.items())),
             "probability_source": "predictions.p_model at issue (nunca recalculada para evaluar al vigente)",
@@ -1627,10 +1968,11 @@ def _evaluate_market(
         "candidates_challengers": list(challengers_configured),
         "eligibility": eligibility_summary,
         "population_counts": dict(sorted(population_counts.items())),
-        "split_method": "chronological_match_day_blocks_60_20_20",
+        "split_method": "shared_chronological_match_day_blocks_60_20_20",
         "splits": split_summary,
         "time_cuts": {
-            "all_days": sorted(set(days)),
+            "all_days": all_days,
+            "shared_split_days": sorted(day_to_split),
             **{name: {"days": list(split_days[name])} for name in ("train", "val", "holdout")},
         },
         "lineage_validation": "structural+hash de snapshots pre-emisión; ver policy.lineage_policy",
@@ -1640,11 +1982,23 @@ def _evaluate_market(
             "window_key": None,
             "rows_digest": None,
             "consulted_at": None,
-            "status": "not_consulted",
+            "status": "reserved_not_consulted_performance_disabled",
+            "performance_metrics_computed": False,
+            "confirmatory_protocol_status": "blocked",
         },
         "calibration": {"platt_train_fit": None, "walk_forward_validation": [], "holdout_fit": None},
-        "validation": {"candidates": {}},
-        "holdout": {"evaluated": False, "selected_candidate": None, "paired": None},
+        "validation": {"candidates": {}, "comparison_label": COMPARISON_LABEL, "evidence_scope": "development_validation_only"},
+        "holdout": {
+            "evaluated": False,
+            "selected_candidate": None,
+            "paired": None,
+            "performance_metrics_computed": False,
+            "confirmation": {
+                "confirmed": False,
+                "status": "disabled",
+                "reasons": ["evaluacion_confirmatoria_deshabilitada_en_cierre_b"],
+            },
+        },
         "metrics": {},
         "coverage_by_candidate": {},
         "exclusions": {},
@@ -1658,10 +2012,46 @@ def _evaluate_market(
         "synthetic_lines_used_in_decision": False,
         "line_source": "real_market_lines_recorded_at_issue",
         "holdout_metrics_consulted_once": False,
+        "holdout_performance_computed": False,
+        "persist_requested": bool(persist),
+        "fingerprint_exclusions": dict(fingerprint_exclusions or {}),
     }
+
+    def _current_procedure_identity(candidate_id: Optional[str] = None,
+                                   calibrator_parameters: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
+        return archived_result_identity(
+            policy_version=str(policy.get("policy_version") or POLICY_VERSION),
+            policy_definition_sha256=str(policy.get("policy_definition_sha256") or policy_definition_sha256()),
+            evaluator_code_sha256=evaluation_code_sha,
+            served_model_fingerprint=served_fp,
+            effective_config_sha256=str(runtime.get("effective_config_sha256") or effective_config_sha256()),
+            market=market,
+            candidate_id=candidate_id,
+            calibrator_parameters=calibrator_parameters,
+            train_rows_digest=train_digest,
+            validation_rows_digest=validation_digest,
+            holdout_rows_digest=holdout_digest,
+            seed=seed,
+            bootstrap_samples=bootstrap_samples,
+            n_bins=n_bins,
+        )
+
+    common_entry["procedure_identity"] = _current_procedure_identity()
+    common_entry["rows_digests"] = {
+        "train": train_digest,
+        "validation": validation_digest,
+        "holdout": holdout_digest,
+    }
+
+    def _finish_no_persist() -> Dict[str, Any]:
+        # v3 never writes holdout ledgers/proposals in this block; keep persist
+        # flag threading explicit for any future write path.
+        return common_entry
 
     # Structural validity checks before declaring insufficient/invalid.
     if not base_rows:
+        fp_ex = dict(fingerprint_exclusions or {})
+        fp_ex_count = int(fp_ex.get("rows", 0))
         lineage_failures = int(funnel.get("lineage_incomplete", 0)) + int(funnel.get("frozen_payload_integrity_mismatch", 0))
         if candidate_rows_seen > 0 and lineage_failures > 0 and lineage_failures >= candidate_rows_seen:
             status = "comparacion_invalida_calidad_linaje"
@@ -1675,17 +2065,26 @@ def _evaluate_market(
         else:
             status = "evidencia_insuficiente"
             reason_codes = ["sin_filas_elegibles_con_M0_y_linaje_para_decision"]
+            if fp_ex_count > 0:
+                reason_codes.append("filas_de_otros_fingerprints_excluidas")
             if funnel.get("m0_unavailable", 0) or funnel.get("one_sided_market_no_fair_price", 0):
                 reason_codes.append("mercado_sin_par_over_under_valido_para_M0")
             if funnel.get("unverified_result_r8", 0):
                 reason_codes.append("resultados_sin_verificacion_R8_suficiente")
             missing = ["Filas diagnostic/prospective del fingerprint vigente con M0 de dos lados, linaje verificado y (cuando existan) resultados R8 confirmados."]
+            if fp_ex_count > 0:
+                fp_map = fp_ex.get("by_fingerprint") or {}
+                missing.append(
+                    f"Filas de otros fingerprints excluidas por identidad (no son ausencia de datos): {fp_ex_count} "
+                    f"en {len(fp_map)} fingerprint(s) distinto(s)."
+                )
             if funnel.get("one_sided_market_no_fair_price", 0) or funnel.get("m0_unavailable", 0):
                 missing.append(f"Pares Over/Under válidos para M0: {funnel.get('m0_unavailable', 0) + funnel.get('one_sided_market_no_fair_price', 0)} filas quedaron fuera por mercado unilateral/sin M0.")
-            what_next = ["Acumular pares Over/Under reales con resultados finales R8 confirmados antes de decidir."]
+            what_next = ["Acumular pares Over/Under reales con resultados finales R8 confirmados antes de decidir; usar runtime-root si se evalúan emisiones de otro fingerprint."]
             summary_text = (
                 f"No hay población elegible suficiente para {MARKET_LABELS_ES[market]}: "
-                f"{candidate_rows_seen} filas candidatas, 0 con todos los requisitos de mercado, linaje y resultado."
+                f"{candidate_rows_seen} filas candidatas, 0 con todos los requisitos de mercado, linaje y resultado "
+                f"(filas excluidas por fingerprint distinto: {fp_ex_count})."
             )
         decision = _empty_decision(
             market, status, reason_codes=reason_codes, missing=missing, what_next=what_next,
@@ -1695,30 +2094,31 @@ def _evaluate_market(
         common_entry["promotion_proposal"] = {
             "status": "none",
             "eligible": False,
+            "comparison_label": COMPARISON_LABEL,
             "note": "No hay propuesta: la decisión conserva el modelo vigente.",
         }
         common_entry["candidates_evaluated"] = []
         common_entry["summary_evidence"] = summary_text
-        common_entry["evidence_state"] = {"has_metrics": False}
-        return common_entry
+        common_entry["evidence_state"] = {"has_metrics": False, "comparison_label": COMPARISON_LABEL}
+        return _finish_no_persist()
 
     if not has_three_blocks:
         decision = _empty_decision(
             market, "evidencia_insuficiente",
             reason_codes=["no_hay_tres_bloques_cronologicos_de_jornadas"],
-            missing=[f"Jornadas elegibles suficientes para separar train/val/holdout (hay {len(set(days))} jornada(s); se requieren al menos 3 bloques)."],
-            what_next=["Acumular al menos tres jornadas elegibles con resultados R8 verificados para validación y evaluación reservada."],
+            missing=[f"Jornadas elegibles suficientes para separar la partición cronológica compartida train/val/holdout (hay {len(set(all_days))} jornada(s); se requieren al menos 3 bloques)."],
+            what_next=["Acumular al menos tres jornadas elegibles con resultados R8 verificados para validación exploratoria; el holdout no se consulta."],
             evidence_summary=(
-                f"Hay {len(base_rows)} filas elegibles de {MARKET_LABELS_ES[market]} en {len(set(days))} jornada(s), "
-                "pero no se pueden formar tres bloques cronológicos; se conserva el modelo vigente."
+                f"Hay {len(base_rows)} filas elegibles de {MARKET_LABELS_ES[market]} en {len(set(all_days))} jornada(s), "
+                "pero no se pueden formar tres bloques cronológicos compartidos; se conserva el modelo vigente."
             ),
         )
         common_entry["decision"] = decision
-        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "note": "Evidencia insuficiente."}
+        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "comparison_label": COMPARISON_LABEL, "note": "Evidencia insuficiente."}
         common_entry["candidates_evaluated"] = []
         common_entry["summary_evidence"] = decision["summary"]
-        common_entry["evidence_state"] = {"has_metrics": False}
-        return common_entry
+        common_entry["evidence_state"] = {"has_metrics": False, "comparison_label": COMPARISON_LABEL}
+        return _finish_no_persist()
 
     # Candidate availability on base rows (inputs present) for coverage reporting.
     coverage_base = {
@@ -1759,11 +2159,11 @@ def _evaluate_market(
             ),
         )
         common_entry["decision"] = decision
-        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "note": "Evidencia insuficiente."}
+        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "comparison_label": COMPARISON_LABEL, "note": "Evidencia insuficiente."}
         common_entry["candidates_evaluated"] = []
         common_entry["summary_evidence"] = decision["summary"]
-        common_entry["evidence_state"] = {"has_metrics": False}
-        return common_entry
+        common_entry["evidence_state"] = {"has_metrics": False, "comparison_label": COMPARISON_LABEL}
+        return _finish_no_persist()
     if not val_resolved or val_clusters < 2:
         decision = _empty_decision(
             market, "evidencia_insuficiente",
@@ -1776,11 +2176,11 @@ def _evaluate_market(
             ),
         )
         common_entry["decision"] = decision
-        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "note": "Evidencia insuficiente."}
+        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "comparison_label": COMPARISON_LABEL, "note": "Evidencia insuficiente."}
         common_entry["candidates_evaluated"] = []
         common_entry["summary_evidence"] = decision["summary"]
-        common_entry["evidence_state"] = {"has_metrics": False}
-        return common_entry
+        common_entry["evidence_state"] = {"has_metrics": False, "comparison_label": COMPARISON_LABEL}
+        return _finish_no_persist()
 
     # Walk-forward Platt probabilities for validation: fit on strictly earlier days only.
     val_days_ordered = sorted({r["match_day"] for r in val_resolved})
@@ -1830,6 +2230,7 @@ def _evaluate_market(
         val_prob_metrics[key] = {
             "n": len(usable),
             "metrics": met,
+            "comparison_label": COMPARISON_LABEL,
             "is_challenger": key in challengers,
             "label": CANDIDATE_LABELS.get(key, key),
         }
@@ -1850,7 +2251,6 @@ def _evaluate_market(
         inc_met = probability_metrics(inc_probs, ys, n_bins=n_bins)
         brier_ci = (diff.get("brier_difference", {}).get("ci") or {}).get(f"{VALIDATION_CONFIDENCE:.6f}")
         ll_ci = (diff.get("log_loss_difference", {}).get("ci") or {}).get(f"{VALIDATION_CONFIDENCE:.6f}")
-        brier_mean = diff.get("brier_difference", {}).get("mean")
         ll_mean = diff.get("log_loss_difference", {}).get("mean")
         primary_ok = bool(brier_ci and brier_ci[1] < 0)
         safety_ll_ok = bool(ll_mean is not None and ll_mean <= 0 and ll_ci and ll_ci[1] <= 0.01)
@@ -1868,9 +2268,12 @@ def _evaluate_market(
             reasons.append("log_loss_seguridad")
         if not safety_ece_ok:
             reasons.append("ece_seguridad")
+        reasons.append("confirmacion_deshabilitada_hasta_simulacion_suficiencia")
         val_candidate_results[cand] = {
             "candidate": cand,
             "label": CANDIDATE_LABELS.get(cand, cand),
+            "comparison_label": COMPARISON_LABEL,
+            "evidence_scope": "development_validation_only",
             "paired_n": len(paired),
             "paired_clusters": len({r["match_key"] for r in paired}),
             "coverage_pct": round(len(paired) / len(val_resolved) * 100.0, 2) if val_resolved else 0.0,
@@ -1878,7 +2281,9 @@ def _evaluate_market(
             "incumbent_metrics_on_paired": inc_met,
             "paired_differences": diff,
             "selection_eligibility": {
-                "eligible_for_holdout": eligible,
+                "eligible_for_exploratory_candidate": eligible,
+                "eligible_for_holdout": False,
+                "confirmatory_confirmation_enabled": False,
                 "primary_brier_ci_upper_below_zero": primary_ok,
                 "safety_log_loss_ok": safety_ll_ok,
                 "safety_ece_ok": safety_ece_ok,
@@ -1887,13 +2292,21 @@ def _evaluate_market(
         }
     common_entry["validation"]["candidates"] = val_candidate_results
     common_entry["metrics"]["validation"] = val_prob_metrics
-    common_entry["metrics"]["validation_projection"] = projection_metrics(
-        [r for r in val_resolved]
-    )
+    common_entry["metrics"]["validation_projection"] = projection_metrics(val_resolved)
+    if _holdout_performance_guard():
+        # Guard deliberately closed in this block; only reachable if both
+        # constants are explicitly enabled by a future approved phase.
+        holdout_projection = projection_metrics(holdout_resolved)
+    else:
+        holdout_projection = {
+            "status": "withheld",
+            "metrics_computed": False,
+            "reason": "holdout_performance_disabled_phase19_closure_b",
+        }
     common_entry["projection_metrics"] = {
         "train": projection_metrics(train_resolved),
         "val": projection_metrics(val_resolved),
-        "holdout": projection_metrics(holdout_resolved),
+        "holdout": holdout_projection,
     }
     common_entry["metrics"]["validation_incumbent_components"] = {
         "served_vs_m0": paired_loss_differences(
@@ -1926,7 +2339,6 @@ def _evaluate_market(
             "m0": val_prob_metrics["m0"]["metrics"],
         },
     }
-    # Descriptive flat-unit ROI of incumbent on validation paired rows (never selection).
     priced_roi = []
     for r in val_resolved:
         if _prob(r["probs"].get("served")) is None or r.get("y") not in (0.0, 1.0):
@@ -1937,19 +2349,20 @@ def _evaluate_market(
         priced_roi.append((float(odds) - 1.0) if float(r["y"]) == 1.0 else -1.0)
     common_entry["profitability_descriptive"] = {
         "computed": bool(priced_roi),
+        "comparison_label": COMPARISON_LABEL,
         "n_priced": len(priced_roi),
         "flat_unit_roi_pct": round(float(np.mean(priced_roi)) * 100.0, 4) if priced_roi else None,
         "used_for_selection": False,
         "note": "Solo descriptivo sobre cuotas reales registradas al emitir; no demuestra rentabilidad ni participa en la decisión.",
     }
 
-    # Challenger selection from validation only.
+    # Exploratory challenger selection from validation only. Confirmation and
+    # holdout performance remain disabled in this block.
     eligible_challengers = [
         c for c in challengers
-        if val_candidate_results.get(c, {}).get("selection_eligibility", {}).get("eligible_for_holdout")
+        if val_candidate_results.get(c, {}).get("selection_eligibility", {}).get("eligible_for_exploratory_candidate")
     ]
     selected_candidate: Optional[str] = None
-    selection_reason: str
     if eligible_challengers:
         def _rank_key(cid: str):
             res = val_candidate_results[cid]
@@ -1959,430 +2372,133 @@ def _evaluate_market(
                 cid,
             )
         selected_candidate = sorted(eligible_challengers, key=_rank_key)[0]
-        selection_reason = "mejor_challenger_elegible_en_validacion"
-    else:
-        # If no challenger could be paired/measured at all, comparison invalid.
-        any_paired = any(
-            val_candidate_results.get(c, {}).get("paired_n", 0) > 0
-            for c in challengers
-        )
-        any_ci = any(
-            bool(((val_candidate_results.get(c, {}).get("paired_differences") or {}).get("brier_difference", {}).get("ci")))
-            for c in challengers
-        )
-        if not any_paired and challengers:
-            decision = _empty_decision(
-                market, "comparacion_invalida_calidad_linaje",
-                reason_codes=["sin_cobertura_de_candidatos_alternativos_en_validacion"],
-                missing=["Insumos congelados suficientes (projection/std/stat_weight/M0) para reconstruir candidatos en las filas emparejadas."],
-                what_next=["Revisar payloads de emisión o linaje antes de repetir la evaluación."],
-                evidence_summary=(
-                    f"No se pudo reconstruir ningún candidato alternativo emparejado para {MARKET_LABELS_ES[market]}."
-                ),
-            )
-            common_entry["decision"] = decision
-            common_entry["candidates_evaluated"] = []
-            common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "note": "Comparación inválida."}
-            common_entry["summary_evidence"] = decision["summary"]
-            common_entry["evidence_state"] = {"has_metrics": True}
-            return common_entry
-        if not any_ci:
-            decision = _empty_decision(
-                market, "evidencia_insuficiente",
-                reason_codes=["incertidumbre_no_calculable_en_validacion"],
-                missing=["Al menos 2 partidos emparejados por bloque para estimar incertidumbre bootstrap."],
-                what_next=["Acumular resultados R8 de más partidos en validación; no se consulta holdout."],
-                evidence_summary=(
-                    f"La validación de {MARKET_LABELS_ES[market]} no permite estimar incertidumbre pareada con los datos disponibles."
-                ),
-            )
-            common_entry["decision"] = decision
-            common_entry["candidates_evaluated"] = []
-            common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "note": "Evidencia insuficiente."}
-            common_entry["summary_evidence"] = decision["summary"]
-            common_entry["evidence_state"] = {"has_metrics": True}
-            return common_entry
-        # Valid comparison, no challenger superior -> conservar vigente.
         decision = _empty_decision(
-            market, "conservar_modelo_vigente",
-            reason_codes=["ningun_candidato_supera_al_vigente_en_validacion"],
-            missing=[],
-            what_next=[
-                "No hay base para cambiar el modelo de este mercado. "
-                "Seguir acumulando resultados R8 de nuevas jornadas para futuras evaluaciones.",
+            market, "candidato_superior_validacion_exploratorio",
+            reason_codes=[
+                "mejor_challenger_exploratorio_en_validacion",
+                "confirmacion_deshabilitada_hasta_simulacion_suficiencia",
+                "holdout_no_consultado",
             ],
-            incumbent_retained=True,
-            evidence_summary=(
-                f"En {MARKET_LABELS_ES[market]}, ningún candidato disponible superó al vigente en validación "
-                f"con la regla preregistrada; se conserva el modelo actual. "
-                f"Alternativas comparadas: {', '.join(CANDIDATE_LABELS.get(c, c) for c in challengers)}."
-            ),
-        )
-        decision["validation_candidates_compared"] = list(challengers)
-        common_entry["decision"] = decision
-        common_entry["candidates_evaluated"] = list(challengers)
-        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "note": "Se conserva el modelo vigente."}
-        common_entry["summary_evidence"] = decision["summary"]
-        common_entry["evidence_state"] = {"has_metrics": True}
-        return common_entry
-
-    # There is a selected challenger from validation. Fit Platt on train+val if selected.
-    holdout_fit = None
-    if selected_candidate == "platt":
-        pre_holdout_rows = [r for r in resolved_rows if r.get("split") in ("train", "val")]
-        holdout_fit = fit_platt_calibrator(pre_holdout_rows, selection_split="val") if pre_holdout_rows else {
-            "available": False, "reason": "no_pre_holdout_rows", "selection_split": "val", "n_fit": 0,
-            "method": "platt_logistic_l2_v1",
-        }
-        if not holdout_fit.get("available"):
-            decision = _empty_decision(
-                market, "candidato_superior_validacion_pendiente_confirmacion",
-                reason_codes=["calibracion_platt_no_disponible_para_holdout"],
-                missing=["Datos suficientes para reajustar Platt solo con train+val antes del holdout."],
-                what_next=["Mantener candidato en observación; no se consulta el holdout sin calibración válida."],
-                candidate_id=selected_candidate,
-                incumbent_retained=True,
-                evidence_summary=(
-                    f"{CANDIDATE_LABELS[selected_candidate]} fue el mejor en validación para {MARKET_LABELS_ES[market]}, "
-                    "pero no pudo calibrarse con datos pre-holdout; queda pendiente de confirmación."
-                ),
-            )
-            common_entry["calibration"]["holdout_fit"] = holdout_fit
-            common_entry["decision"] = decision
-            common_entry["candidates_evaluated"] = list(challengers)
-            common_entry["promotion_proposal"] = _promotion_proposal(decision, market, run_id, served_fp, selected_candidate, dataset_digest)
-            common_entry["summary_evidence"] = decision["summary"]
-            common_entry["evidence_state"] = {"has_metrics": True, "selected_candidate": selected_candidate}
-            return common_entry
-        common_entry["calibration"]["holdout_fit"] = holdout_fit
-        for r in holdout_resolved:
-            r["probs"]["platt"] = apply_platt(holdout_fit, r["p_model"])
-
-    # Add validation differences for selected candidate if not already; all already in val_candidate_results.
-    holdout_ready = bool(holdout_resolved) and len({r["match_key"] for r in holdout_resolved}) >= 2
-    selected_label = CANDIDATE_LABELS.get(selected_candidate, selected_candidate)
-    if not holdout_ready:
-        decision = _empty_decision(
-            market, "candidato_superior_validacion_pendiente_confirmacion",
-            reason_codes=["holdout_sin_resultados_R8_verificados_suficientes"],
             missing=[
-                f"Resultados R8 verificados en el bloque reservado (holdout) con al menos 2 partidos; "
-                f"actualmente hay {len(holdout_resolved)} filas resueltas en "
-                f"{len({r['match_key'] for r in holdout_resolved})} partidos."
+                "Simulación de suficiencia aprobada (estructura de clusters, cobertura, error tipo I y sensibilidad por jornada) para habilitar confirmación.",
+                "Ventana confirmatoria operativa no bloqueada; el holdout no se consultó ni evaluó en desempeño.",
             ],
             what_next=[
-                "Esperar y verificar resultados R8 del bloque reservado; entonces repetir la evaluación para la confirmación única.",
+                "Mantener el modelo vigente: el resultado es exploratorio y no autoriza promoción.",
+                "Completar la simulación de suficiencia y, si corresponde, un protocolo confirmatorio activado explícitamente antes de consultar el holdout.",
             ],
             candidate_id=selected_candidate,
             incumbent_retained=True,
             evidence_summary=(
-                f"{selected_label} superó al vigente en validación para {MARKET_LABELS_ES[market]}; "
-                "el bloque reservado aún no tiene resultados R8 suficientes, así que no se confirma ni se promociona."
+                f"En {MARKET_LABELS_ES[market]}, {CANDIDATE_LABELS.get(selected_candidate, selected_candidate)} obtuvo "
+                "el mejor Brier pareado en validación bajo la partición cronológica compartida, pero la comparación es "
+                "EXPLORATORIA: la confirmación está deshabilitada y el holdout no se consultó ni evaluó; se conserva el "
+                "modelo vigente."
+            ),
+        )
+        decision["comparison_label"] = COMPARISON_LABEL
+        decision["evidence_scope"] = "development_exploratory_only"
+        decision["exploratory_candidate_id"] = selected_candidate
+        decision["confirmation"] = {
+            "confirmed": False,
+            "status": "disabled",
+            "reasons": [
+                "simulacion_suficiencia_no_disponible",
+                "evaluacion_confirmatoria_deshabilitada_en_cierre_b",
+                "holdout_no_consultado",
+            ],
+        }
+        decision["holdout_consulted"] = False
+        decision["validation_candidates_compared"] = list(challengers)
+        calibrator_params = None
+        if selected_candidate == "platt":
+            calibrator_params = {
+                "train_fit": train_fit,
+                "walk_forward_validation": walk_forward_fits,
+            }
+        common_entry["procedure_identity"] = _current_procedure_identity(selected_candidate, calibrator_params)
+        common_entry["decision"] = decision
+        common_entry["candidates_evaluated"] = list(challengers)
+        common_entry["promotion_proposal"] = {
+            "status": "none",
+            "eligible": False,
+            "comparison_label": COMPARISON_LABEL,
+            "policy_version": POLICY_VERSION,
+            "market": market,
+            "candidate_id": selected_candidate,
+            "note": "Resultado exploratorio sin confirmación; no se registra propuesta ni se escribe ledger/registro.",
+        }
+        common_entry["summary_evidence"] = decision["summary"]
+        common_entry["evidence_state"] = {
+            "has_metrics": True,
+            "comparison_label": COMPARISON_LABEL,
+            "selected_exploratory_candidate": selected_candidate,
+        }
+        return _finish_no_persist()
+
+    # No challenger passed exploratory validation criteria: classify as before.
+    any_paired = any(
+        val_candidate_results.get(c, {}).get("paired_n", 0) > 0
+        for c in challengers
+    )
+    any_ci = any(
+        bool(((val_candidate_results.get(c, {}).get("paired_differences") or {}).get("brier_difference", {}).get("ci")))
+        for c in challengers
+    )
+    if not any_paired and challengers:
+        decision = _empty_decision(
+            market, "comparacion_invalida_calidad_linaje",
+            reason_codes=["sin_cobertura_de_candidatos_alternativos_en_validacion"],
+            missing=["Insumos congelados suficientes (projection/std/stat_weight/M0) para reconstruir candidatos en las filas emparejadas."],
+            what_next=["Revisar payloads de emisión o linaje antes de repetir la evaluación."],
+            evidence_summary=(
+                f"No se pudo reconstruir ningún candidato alternativo emparejado para {MARKET_LABELS_ES[market]}."
             ),
         )
         common_entry["decision"] = decision
-        common_entry["candidates_evaluated"] = list(challengers)
-        common_entry["promotion_proposal"] = _promotion_proposal(decision, market, run_id, served_fp, selected_candidate, dataset_digest)
+        common_entry["candidates_evaluated"] = []
+        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "comparison_label": COMPARISON_LABEL, "note": "Comparación inválida."}
         common_entry["summary_evidence"] = decision["summary"]
-        common_entry["evidence_state"] = {"has_metrics": True, "selected_candidate": selected_candidate}
-        return common_entry
-
-    # Holdout ledger: identical inputs reuse archived consultation; same window with
-    # different rows is never treated as intact.
-    window_key = _sha256_json({
-        "policy_version": POLICY_VERSION,
-        "market": market,
-        "served_fingerprint": served_fp,
-        "split_dates": {
-            "train": split_days["train"],
-            "val": split_days["val"],
-            "holdout": split_days["holdout"],
-        },
-        "challenger": selected_candidate,
-    })
-    holdout_rows_digest = _sha256_json([
-        {
-            "id": r["id"], "result": r["result"], "y": r["y"], "match_key": r["match_key"],
-            "line": r["line"], "side": r["side"], "p_model": r["p_model"],
-            "projection": r.get("projection"), "std": r.get("std"),
-            "odds": r.get("odds"), "p_market": r.get("m0"),
-        }
-        for r in sorted(holdout_resolved, key=lambda x: str(x["id"]))
-    ])
-    ledger_path = output_dir / HOLDOUT_LEDGER_FILENAME
-    ledger = _load_json_file(ledger_path, default={"schema_version": LEDGER_SCHEMA_VERSION, "consulted": {}})
-    if not isinstance(ledger.get("consulted"), dict):
-        ledger = {"schema_version": LEDGER_SCHEMA_VERSION, "consulted": {}}
-    archived = ledger["consulted"].get(window_key)
-    if isinstance(archived, dict):
-        if str(archived.get("rows_digest") or "") == holdout_rows_digest:
-            # Reuse archived consultation result (deterministic repeat; do not re-consult).
-            archived_decision = archived.get("decision") or {}
-            status = archived_decision.get("status") or "evidencia_insuficiente"
-            reason_codes = list(archived_decision.get("reason_codes") or ["holdout_archived_result_reused"])
-            status = str(status)
-            decision = _empty_decision(
-                market, status,
-                reason_codes=reason_codes + ["resultado_holdout_archivado_reutilizado"],
-                missing=archived_decision.get("missing") or [],
-                what_next=archived_decision.get("what_next") or [],
-                candidate_id=selected_candidate,
-                incumbent_retained=status != "candidato_confirmado_evaluacion_reservada_elegible_promocion",
-                evidence_summary=archived_decision.get("summary") or (
-                    f"Se reutiliza la consulta única registrada del holdout para {MARKET_LABELS_ES[market]}."
-                ),
-            )
-            holdout_comparison = archived.get("holdout_comparison")
-            holdout_state = {
-                "consulted": True,
-                "reused_archived_result": True,
-                "window_key": window_key,
-                "rows_digest": holdout_rows_digest,
-                "consulted_at": archived.get("consulted_at"),
-                "archived_status": status,
-                "status": "archived_consultation_reused",
-            }
-            common_entry["holdout_state"] = holdout_state
-            common_entry["holdout"] = {
-                "evaluated": True,
-                "selected_candidate": selected_candidate,
-                "paired": holdout_comparison,
-                "confirmation": archived_decision.get("confirmation"),
-                "reused_archived_result": True,
-            }
-            common_entry["holdout_metrics_consulted_once"] = True
-            common_entry["decision"] = decision
-            common_entry["candidates_evaluated"] = list(challengers)
-            common_entry["promotion_proposal"] = archived_decision.get("promotion_proposal") or _promotion_proposal(
-                decision, market, run_id, served_fp, selected_candidate, dataset_digest
-            )
-            common_entry["summary_evidence"] = decision["summary"]
-            common_entry["evidence_state"] = {"has_metrics": True, "selected_candidate": selected_candidate}
-            return common_entry
-        # Same holdout window already consulted with mutated/different rows: refuse to re-test.
+        common_entry["evidence_state"] = {"has_metrics": True, "comparison_label": COMPARISON_LABEL}
+        return _finish_no_persist()
+    if not any_ci:
         decision = _empty_decision(
             market, "evidencia_insuficiente",
-            reason_codes=["holdout_ventana_ya_consultada_con_datos_distintos"],
-            missing=["Un holdout intacto: esta ventana cronológica ya fue consultada antes y sus filas cambiaron."],
-            what_next=[
-                "No reutilizar esta ventana como holdout limpio; iniciar un experimento/evaluación preregistrada nueva si corresponde.",
-            ],
-            candidate_id=selected_candidate,
-            incumbent_retained=True,
+            reason_codes=["incertidumbre_no_calculable_en_validacion"],
+            missing=["Al menos 2 partidos emparejados de validación para estimar incertidumbre bootstrap exploratoria."],
+            what_next=["Acumular resultados R8 de más partidos en validación; no se consulta holdout."],
             evidence_summary=(
-                f"La ventana de holdout de {MARKET_LABELS_ES[market]} ya fue consultada con datos distintos; "
-                "no se vuelve a usar como si estuviera intacta. Se conserva el modelo vigente."
+                f"La validación de {MARKET_LABELS_ES[market]} no permite estimar incertidumbre pareada con los datos disponibles."
             ),
         )
-        common_entry["holdout_state"] = {
-            "consulted": False,
-            "reused_archived_result": False,
-            "window_key": window_key,
-            "rows_digest": holdout_rows_digest,
-            "consulted_at": archived.get("consulted_at"),
-            "status": "already_consulted_with_different_rows",
-            "conflict": True,
-        }
         common_entry["decision"] = decision
-        common_entry["candidates_evaluated"] = list(challengers)
-        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "note": "Holdout contaminado/reutilizado."}
+        common_entry["candidates_evaluated"] = []
+        common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "comparison_label": COMPARISON_LABEL, "note": "Evidencia insuficiente."}
         common_entry["summary_evidence"] = decision["summary"]
-        common_entry["evidence_state"] = {"has_metrics": True, "selected_candidate": selected_candidate}
-        return common_entry
-
-    # First (and only) consultation of this holdout window for this market/candidate.
-    holdout_diff = paired_loss_differences(
-        holdout_resolved, candidate_key=selected_candidate, incumbent_key="served",
-        bootstrap_samples=bootstrap_samples, seed=seed,
-        confidence_levels=(VALIDATION_CONFIDENCE, BOOTSTRAP_HOLDOUT_CONFIDENCE),
+        common_entry["evidence_state"] = {"has_metrics": True, "comparison_label": COMPARISON_LABEL}
+        return _finish_no_persist()
+    decision = _empty_decision(
+        market, "conservar_modelo_vigente",
+        reason_codes=["ningun_candidato_supera_al_vigente_en_validacion_exploratoria"],
+        missing=[],
+        what_next=[
+            "No hay base para cambiar el modelo de este mercado con la comparación exploratoria actual. "
+            "Seguir acumulando resultados R8 de nuevas jornadas para futuras evaluaciones.",
+        ],
+        incumbent_retained=True,
+        evidence_summary=(
+            f"En {MARKET_LABELS_ES[market]}, ningún candidato disponible superó al vigente en validación "
+            f"bajo la regla preregistrada (exploratorio; holdout no consultado); se conserva el modelo actual. "
+            f"Alternativas comparadas: {', '.join(CANDIDATE_LABELS.get(c, c) for c in challengers)}."
+        ),
     )
-    holdout_paired = [
-        r for r in holdout_resolved
-        if _prob(r["probs"].get(selected_candidate)) is not None and _prob(r["probs"].get("served")) is not None
-    ]
-    cand_probs = [float(r["probs"][selected_candidate]) for r in holdout_paired]
-    inc_probs = [float(r["probs"]["served"]) for r in holdout_paired]
-    ys_hold = [float(r["y"]) for r in holdout_paired]
-    hold_cand_met = probability_metrics(cand_probs, ys_hold, n_bins=n_bins)
-    hold_inc_met = probability_metrics(inc_probs, ys_hold, n_bins=n_bins)
-    holdout_metrics = {
-        "served": hold_inc_met,
-        "selected_candidate": hold_cand_met,
-        "selected_candidate_id": selected_candidate,
-    }
-    common_entry["metrics"]["holdout"] = holdout_metrics
-    common_entry["metrics"]["holdout_projection"] = projection_metrics(holdout_resolved)
-    common_entry["metrics"]["holdout_incumbent_components"] = {
-        "served_vs_m0": paired_loss_differences(
-            holdout_resolved, candidate_key="served", incumbent_key="m0",
-            bootstrap_samples=bootstrap_samples, seed=seed,
-        ),
-        "current_stat_vs_m0": paired_loss_differences(
-            holdout_resolved, candidate_key="current_stat", incumbent_key="m0",
-            bootstrap_samples=bootstrap_samples, seed=seed,
-        ),
-    }
-    adjusted_key = f"{BOOTSTRAP_HOLDOUT_CONFIDENCE:.6f}"
-    brier_adj_ci = (holdout_diff.get("brier_difference", {}).get("ci") or {}).get(adjusted_key)
-    brier95_ci = (holdout_diff.get("brier_difference", {}).get("ci") or {}).get(f"{VALIDATION_CONFIDENCE:.6f}")
-    ll_ci = (holdout_diff.get("log_loss_difference", {}).get("ci") or {}).get(f"{VALIDATION_CONFIDENCE:.6f}")
-    ll_mean = holdout_diff.get("log_loss_difference", {}).get("mean")
-    brier_mean = holdout_diff.get("brier_difference", {}).get("mean")
-    if not holdout_paired or not brier_adj_ci:
-        # Holdout has clusters but not paired/available candidate rows -> pending.
-        decision = _empty_decision(
-            market, "candidato_superior_validacion_pendiente_confirmacion",
-            reason_codes=["holdout_sin_filas_emparejadas_suficientes"],
-            missing=["Filas emparejadas vigente/candidato con resultados R8 en holdout y >=2 clusters."],
-            what_next=["Completar resultados/insumos del bloque reservado; no se confirma todavía."],
-            candidate_id=selected_candidate,
-            incumbent_retained=True,
-            evidence_summary=(
-                f"{selected_label} fue superior en validación para {MARKET_LABELS_ES[market]}, pero el holdout "
-                "no tiene filas emparejadas suficientes; queda pendiente de confirmación."
-            ),
-        )
-        confirmation = {"confirmed": False, "status": "pending_insufficient_paired_rows", "reasons": ["holdout_paired_insufficient"]}
-        holdout_state = {
-            "consulted": False,
-            "reused_archived_result": False,
-            "window_key": window_key,
-            "rows_digest": holdout_rows_digest,
-            "consulted_at": None,
-            "status": "holdout_insufficient_paired_rows",
-        }
-    else:
-        primary_ok = bool(brier_adj_ci[1] < 0)
-        safety_ll_ok = bool(ll_mean is not None and ll_mean <= 0 and ll_ci and ll_ci[1] <= 0.01)
-        safety_ece_ok = bool(
-            hold_cand_met.get("ece") is not None and hold_inc_met.get("ece") is not None
-            and hold_cand_met["ece"] <= hold_inc_met["ece"] + 0.01
-        )
-        confirmed = bool(primary_ok and safety_ll_ok and safety_ece_ok)
-        reasons = []
-        if not primary_ok:
-            reasons.append("brier_holdout_no_supera_ic_ajustado")
-        if not safety_ll_ok:
-            reasons.append("log_loss_holdout_degrada_seguridad")
-        if not safety_ece_ok:
-            reasons.append("ece_holdout_degrada_seguridad")
-        confirmation = {
-            "confirmed": confirmed,
-            "status": "confirmed" if confirmed else "rejected",
-            "primary_brier_ci_adjusted": brier_adj_ci,
-            "primary_brier_ci95": brier95_ci,
-            "adjusted_confidence": BOOTSTRAP_HOLDOUT_CONFIDENCE,
-            "safety_log_loss_ok": safety_ll_ok,
-            "safety_ece_ok": safety_ece_ok,
-            "reasons": reasons,
-        }
-        if confirmed:
-            status = "candidato_confirmado_evaluacion_reservada_elegible_promocion"
-            decision = _empty_decision(
-                market, status,
-                reason_codes=["holdout_confirma_brier_ajustado_y_seguridad"],
-                missing=[],
-                what_next=[
-                    "Propuesta registrada localmente. La promoción operativa es un paso separado y explícito: "
-                    "no se cambian pesos/modelo servido, no se activa trial y no se rebaselinea automáticamente.",
-                ],
-                candidate_id=selected_candidate,
-                incumbent_retained=False,
-                evidence_summary=(
-                    f"En {MARKET_LABELS_ES[market]}, {selected_label} superó al vigente en validación y confirmó "
-                    f"mejor Brier en el holdout reservado (IC ajustado {BOOTSTRAP_HOLDOUT_CONFIDENCE*100:.3f}% por debajo de 0), "
-                    "sin degradar Log Loss ni ECE. Es elegible para promoción separada; el modelo servido no cambia en esta fase."
-                ),
-            )
-            decision["confirmation"] = confirmation
-        else:
-            status = "conservar_modelo_vigente"
-            decision = _empty_decision(
-                market, status,
-                reason_codes=reasons or ["holdout_no_confirma"],
-                missing=[],
-                what_next=[
-                    "Mantener el modelo vigente; no promover con evidencia contradictoria o insuficiente en holdout.",
-                ],
-                candidate_id=selected_candidate,
-                incumbent_retained=True,
-                evidence_summary=(
-                    f"En {MARKET_LABELS_ES[market]}, {selected_label} fue superior en validación pero no confirmó "
-                    "en el holdout reservado bajo la regla preregistrada; se conserva el modelo vigente."
-                ),
-            )
-            decision["confirmation"] = confirmation
-        holdout_state = {
-            "consulted": True,
-            "reused_archived_result": False,
-            "window_key": window_key,
-            "rows_digest": holdout_rows_digest,
-            "consulted_at": now_iso,
-            "status": "consulted_once",
-            "confirmation_status": confirmation["status"],
-        }
-        common_entry["holdout_state"] = holdout_state
-        common_entry["holdout"] = {
-            "evaluated": True,
-            "selected_candidate": selected_candidate,
-            "paired": holdout_diff,
-            "confirmation": confirmation,
-            "reused_archived_result": False,
-        }
-        common_entry["holdout_metrics_consulted_once"] = True
-        common_entry["decision"] = decision
-        common_entry["candidates_evaluated"] = list(challengers)
-        proposal = _promotion_proposal(decision, market, run_id, served_fp, selected_candidate, dataset_digest)
-        decision["promotion_proposal"] = proposal
-        common_entry["promotion_proposal"] = proposal
-        common_entry["summary_evidence"] = decision["summary"]
-        common_entry["evidence_state"] = {"has_metrics": True, "selected_candidate": selected_candidate}
-        # Persist ledger consultation immediately for this market (append-only by key).
-        ledger["consulted"][window_key] = {
-            "consulted_at": now_iso,
-            "rows_digest": holdout_rows_digest,
-            "decision": {
-                "status": status,
-                "reason_codes": list(decision["reason_codes"]),
-                "missing": list(decision["missing"]),
-                "what_next": list(decision["what_next"]),
-                "summary": decision["summary"],
-                "confirmation": confirmation,
-                "promotion_proposal": proposal,
-            },
-            "holdout_comparison": holdout_diff,
-        }
-        _write_json_atomic(ledger_path, ledger)
-        _upsert_promotion_registry(output_dir, proposal, market=market, created_at=now_iso)
-        return common_entry
-
-    # Build pending decision + proposal + persist pending consultation state.
+    decision["validation_candidates_compared"] = list(challengers)
     common_entry["decision"] = decision
-    common_entry["holdout_state"] = holdout_state
-    proposal = _promotion_proposal(decision, market, run_id, served_fp, selected_candidate, dataset_digest)
-    decision["promotion_proposal"] = proposal
-    common_entry["promotion_proposal"] = proposal
     common_entry["candidates_evaluated"] = list(challengers)
+    common_entry["promotion_proposal"] = {"status": "none", "eligible": False, "comparison_label": COMPARISON_LABEL, "note": "Se conserva el modelo vigente."}
     common_entry["summary_evidence"] = decision["summary"]
-    common_entry["evidence_state"] = {"has_metrics": True, "selected_candidate": selected_candidate}
-    if holdout_state.get("consulted"):
-        ledger["consulted"][window_key] = {
-            "consulted_at": holdout_state.get("consulted_at") or now_iso,
-            "rows_digest": holdout_rows_digest,
-            "decision": {
-                "status": decision["status"],
-                "reason_codes": list(decision["reason_codes"]),
-                "missing": list(decision["missing"]),
-                "what_next": list(decision["what_next"]),
-                "summary": decision["summary"],
-                "confirmation": confirmation if 'confirmation' in locals() else None,
-                "promotion_proposal": proposal,
-            },
-            "holdout_comparison": holdout_diff if 'holdout_diff' in locals() else None,
-        }
-        _write_json_atomic(ledger_path, ledger)
-    _upsert_promotion_registry(output_dir, proposal, market=market, created_at=now_iso)
-    return common_entry
+    common_entry["evidence_state"] = {"has_metrics": True, "comparison_label": COMPARISON_LABEL}
+    return _finish_no_persist()
 
 
 def _promotion_proposal(
@@ -2394,6 +2510,16 @@ def _promotion_proposal(
     dataset_digest: str,
 ) -> Dict[str, Any]:
     status = str(decision.get("status") or "")
+    if not CONFIRMATORY_EVALUATION_ENABLED:
+        return {
+            "status": "none",
+            "eligible": False,
+            "comparison_label": COMPARISON_LABEL,
+            "policy_version": POLICY_VERSION,
+            "market": market,
+            "candidate_id": candidate_id,
+            "note": "Confirmación deshabilitada en cierre B: no se registra propuesta de promoción.",
+        }
     if status == "candidato_superior_validacion_pendiente_confirmacion":
         proposal_status = "pending_confirmation"
     elif status == "candidato_confirmado_evaluacion_reservada_elegible_promocion":
@@ -2402,6 +2528,7 @@ def _promotion_proposal(
         return {
             "status": "none",
             "eligible": False,
+            "comparison_label": COMPARISON_LABEL,
             "policy_version": POLICY_VERSION,
             "market": market,
             "candidate_id": candidate_id,
@@ -2482,6 +2609,508 @@ def _upsert_promotion_registry(output_dir: Path, proposal: Mapping[str, Any], *,
             "note": proposal.get("note"),
         })
     _write_json_atomic(path, registry)
+
+
+# ---------------------------------------------------------------------------
+# Holdout consumption recovery, confirmatory protocol (prepared + blocked)
+# and consistent copy helper (SQLite backup API)
+# ---------------------------------------------------------------------------
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as handle:
+        for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _iso_days_between(start_day: Any, end_day: Any) -> Optional[List[str]]:
+    try:
+        start = datetime.fromisoformat(str(start_day)).date()
+        end = datetime.fromisoformat(str(end_day)).date()
+    except (TypeError, ValueError):
+        return None
+    if end < start:
+        return None
+    span = (end - start).days
+    if span > 3700:
+        return None
+    return [(start.fromordinal(start.toordinal() + i)).isoformat() for i in range(span + 1)]
+
+
+def _extract_dates_from_entry(entry: Mapping[str, Any]) -> List[str]:
+    explicit = entry.get("holdout_days")
+    if isinstance(explicit, list):
+        return sorted({str(d) for d in explicit if d})
+    for key in ("consumed_dates", "dates", "holdout_dates"):
+        val = entry.get(key)
+        if isinstance(val, list):
+            return sorted({str(d) for d in val if d})
+    if entry.get("window_start_day") and entry.get("window_end_day"):
+        days = _iso_days_between(entry.get("window_start_day"), entry.get("window_end_day"))
+        if days is not None:
+            return days
+    for container_key in ("split_dates", "time_cuts"):
+        cont = entry.get(container_key)
+        if isinstance(cont, Mapping):
+            hold = cont.get("holdout")
+            if isinstance(hold, Mapping):
+                days = hold.get("days")
+                if isinstance(days, list):
+                    return sorted({str(d) for d in days if d})
+            elif isinstance(hold, list):
+                return sorted({str(d) for d in hold if d})
+    return []
+
+
+def _artifact_index(output_dir: Path) -> List[Dict[str, Any]]:
+    paths: List[Path] = []
+    latest = output_dir / "latest.json"
+    if latest.is_file():
+        paths.append(latest)
+    runs_dir = output_dir / "runs"
+    if runs_dir.is_dir():
+        paths.extend(sorted(runs_dir.glob("*.json")))
+    entries: List[Dict[str, Any]] = []
+    for path in paths:
+        obj = _load_json_file(path, default=None)
+        if not isinstance(obj, dict):
+            continue
+        policy_version = str((obj.get("policy") or {}).get("policy_version") or (obj.get("summary") or {}).get("policy_version") or "")
+        schema = str(obj.get("artifact_schema_version") or "")
+        identity = obj.get("identity") if isinstance(obj.get("identity"), dict) else {}
+        served_fp = str(identity.get("served_model_fingerprint") or (obj.get("summary") or {}).get("served_model_fingerprint") or "")
+        markets_obj = obj.get("markets") if isinstance(obj.get("markets"), dict) else {}
+        summary_markets = ((obj.get("summary") or {}).get("markets") or []) if isinstance(obj.get("summary"), dict) else []
+        summary_by_market = {str(m.get("market")): m for m in summary_markets if isinstance(m, dict)}
+        for market_code, market_entry in markets_obj.items():
+            if not isinstance(market_entry, dict):
+                continue
+            summary_entry = summary_by_market.get(str(market_code)) or {}
+            time_cuts = market_entry.get("time_cuts") or summary_entry.get("time_cuts") or {}
+            split_days: Dict[str, List[str]] = {}
+            for name in ("train", "val", "holdout"):
+                node = time_cuts.get(name)
+                if isinstance(node, dict) and isinstance(node.get("days"), list):
+                    split_days[name] = [str(d) for d in node["days"] if d]
+                elif isinstance(node, list):
+                    split_days[name] = [str(d) for d in node if d]
+            holdout_state = market_entry.get("holdout_state") or summary_entry.get("holdout_state") or {}
+            procedure_identity = market_entry.get("procedure_identity") or {}
+            entries.append({
+                "artifact_file": path.name,
+                "artifact_schema_version": schema,
+                "policy_version": policy_version,
+                "run_id": str(obj.get("run_id") or ""),
+                "generated_at_utc": str(obj.get("generated_at_utc") or ""),
+                "served_fingerprint": served_fp,
+                "market": str(market_code),
+                "split_days": split_days,
+                "holdout_days": list(split_days.get("holdout") or []),
+                "window_key": str(holdout_state.get("window_key") or ""),
+                "rows_digest": str(holdout_state.get("rows_digest") or procedure_identity.get("holdout_rows_digest") or ""),
+                "consulted": bool(holdout_state.get("consulted")),
+                "consulted_at": holdout_state.get("consulted_at"),
+            })
+    return entries
+
+
+def recover_holdout_consumptions(output_dir: str | Path) -> Dict[str, Any]:
+    """Read-only recovery of v1/v2/v3 holdout consumptions from ledgers+artifacts.
+
+    Ledger window keys are hashes and older ledgers store no dates, so dates
+    are recovered only when an explicit field or a matching artifact exposes
+    them. Entries whose dates/scope cannot be reconstructed are marked
+    ``indeterminate`` (never treated as zero consultations) and block any
+    confirmatory window.
+    """
+    out_dir = Path(output_dir)
+    artifacts = _artifact_index(out_dir)
+    by_window: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    by_rows_digest: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for art in artifacts:
+        if art.get("window_key"):
+            by_window[str(art["window_key"])].append(art)
+        if art.get("rows_digest"):
+            by_rows_digest[str(art["rows_digest"])].append(art)
+
+    ledger_specs = (
+        ("v1", out_dir / LEGACY_HOLDOUT_LEDGER_FILENAME),
+        ("v2", out_dir / PREVIOUS_HOLDOUT_LEDGER_FILENAME),
+        ("v3", out_dir / HOLDOUT_LEDGER_FILENAME),
+    )
+    recovered: List[Dict[str, Any]] = []
+    indeterminate: List[Dict[str, Any]] = []
+    ledger_info: Dict[str, Any] = {}
+    for version, path in ledger_specs:
+        info: Dict[str, Any] = {
+            "version": version,
+            "filename": path.name,
+            "present": bool(path.exists()),
+            "consulted_entries": 0,
+            "status": "absent",
+            "preserved_read_only": True,
+        }
+        if not path.exists():
+            ledger_info[version] = info
+            continue
+        try:
+            obj = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            info["status"] = "unreadable"
+            indeterminate.append({
+                "ledger_version": version,
+                "ledger_filename": path.name,
+                "entry_key": "<unreadable>",
+                "reason": "ledger_unreadable_or_invalid_json",
+            })
+            ledger_info[version] = info
+            continue
+        consulted = obj.get("consulted") if isinstance(obj, dict) else None
+        if not isinstance(consulted, dict):
+            info["status"] = "invalid_structure"
+            indeterminate.append({
+                "ledger_version": version,
+                "ledger_filename": path.name,
+                "entry_key": "<missing_consulted_mapping>",
+                "reason": "ledger_consulted_mapping_missing",
+            })
+            ledger_info[version] = info
+            continue
+        info["consulted_entries"] = len(consulted)
+        info["status"] = "read_ok"
+        info["schema_version"] = obj.get("schema_version") if isinstance(obj, dict) else None
+        for entry_key, entry in consulted.items():
+            entry = entry if isinstance(entry, dict) else {}
+            explicit_dates = _extract_dates_from_entry(entry)
+            rec_window_key = str(entry.get("window_key") or entry_key)
+            rec_rows_digest = str(entry.get("rows_digest") or "")
+            matches: List[Dict[str, Any]] = []
+            seen_match_keys = set()
+            for art in by_window.get(rec_window_key, []) + (by_rows_digest.get(rec_rows_digest, []) if rec_rows_digest else []):
+                mk = (art.get("artifact_file"), art.get("market"), tuple(art.get("holdout_days") or []))
+                if mk not in seen_match_keys:
+                    seen_match_keys.add(mk)
+                    matches.append(art)
+            matches_with_dates = [m for m in matches if m.get("holdout_days")]
+            if explicit_dates:
+                dates = explicit_dates
+                match_basis = "explicit_dates_in_ledger_entry"
+                matched_artifacts = []
+                market = entry.get("market")
+                policy_version = entry.get("policy_version")
+                served_fp = entry.get("served_model_fingerprint") or entry.get("served_fingerprint")
+            elif matches_with_dates:
+                dates = sorted({d for m in matches_with_dates for d in (m.get("holdout_days") or [])})
+                match_basis = "matched_artifact_window_key_or_rows_digest"
+                matched_artifacts = [str(m.get("artifact_file")) for m in matches_with_dates]
+                markets_found = sorted({str(m.get("market")) for m in matches_with_dates if m.get("market")})
+                market = markets_found[0] if len(markets_found) == 1 else ",".join(markets_found)
+                policies = sorted({str(m.get("policy_version")) for m in matches_with_dates if m.get("policy_version")})
+                policy_version = policies[0] if len(policies) == 1 else ",".join(policies)
+                fps = sorted({str(m.get("served_fingerprint")) for m in matches_with_dates if m.get("served_fingerprint")})
+                served_fp = fps[0] if len(fps) == 1 else ",".join(fps)
+            else:
+                reason = (
+                    "hash_key_no_matching_artifact_with_split_dates"
+                    if (not matches) else "matching_artifact_without_holdout_dates"
+                )
+                indeterminate.append({
+                    "ledger_version": version,
+                    "ledger_filename": path.name,
+                    "entry_key": rec_window_key,
+                    "entry_key_prefix": rec_window_key[:16],
+                    "consulted_at": entry.get("consulted_at"),
+                    "rows_digest_prefix": rec_rows_digest[:16] if rec_rows_digest else None,
+                    "reason": reason,
+                })
+                continue
+            recovered.append({
+                "ledger_version": version,
+                "ledger_filename": path.name,
+                "entry_key": rec_window_key,
+                "consulted_at": entry.get("consulted_at"),
+                "rows_digest": rec_rows_digest or None,
+                "market": market,
+                "policy_version": policy_version,
+                "served_fingerprint": served_fp,
+                "dates": dates,
+                "date_range": {"start_day": dates[0], "end_day": dates[-1]} if dates else None,
+                "match_basis": match_basis,
+                "matched_artifacts": matched_artifacts,
+            })
+        ledger_info[version] = info
+
+    # Artifacts can also evidence a consultation even if the ledger file is
+    # missing; never treat that incomplete history as zero consultations.
+    known_consumption_keys = {str(rec.get("entry_key")) for rec in recovered if rec.get("entry_key")}
+    known_rows_digests = {str(rec.get("rows_digest")) for rec in recovered if rec.get("rows_digest")}
+    known_ind_keys = {str(ind.get("entry_key")) for ind in indeterminate if ind.get("entry_key")}
+    for art in artifacts:
+        if not art.get("consulted"):
+            continue
+        art_key = str(art.get("window_key") or "")
+        art_rows = str(art.get("rows_digest") or "")
+        if (art_key and (art_key in known_consumption_keys or art_key in known_ind_keys)) or (
+            art_rows and art_rows in known_rows_digests
+        ):
+            continue
+        if art.get("holdout_days"):
+            recovered.append({
+                "ledger_version": "artifact",
+                "ledger_filename": art.get("artifact_file"),
+                "entry_key": art_key or f"artifact:{art.get('artifact_file')}:{art.get('market')}",
+                "consulted_at": art.get("consulted_at"),
+                "rows_digest": art_rows or None,
+                "market": art.get("market"),
+                "policy_version": art.get("policy_version"),
+                "served_fingerprint": art.get("served_fingerprint"),
+                "dates": sorted(art["holdout_days"]),
+                "date_range": {"start_day": min(art["holdout_days"]), "end_day": max(art["holdout_days"])},
+                "match_basis": "artifact_holdout_state_consulted_true",
+                "matched_artifacts": [str(art.get("artifact_file"))],
+            })
+            if art_key:
+                known_consumption_keys.add(art_key)
+            if art_rows:
+                known_rows_digests.add(art_rows)
+        else:
+            indeterminate.append({
+                "ledger_version": "artifact",
+                "ledger_filename": art.get("artifact_file"),
+                "entry_key": art_key or f"artifact:{art.get('artifact_file')}:{art.get('market')}",
+                "entry_key_prefix": (art_key or str(art.get("artifact_file") or ""))[:16],
+                "consulted_at": art.get("consulted_at"),
+                "rows_digest_prefix": art_rows[:16] if art_rows else None,
+                "reason": "artifact_reports_consulted_holdout_without_split_dates",
+            })
+
+    consumed_dates = sorted({d for rec in recovered for d in (rec.get("dates") or [])})
+    return {
+        "schema_version": "holdout_consumption_recovery_v1",
+        "output_dir_files_read_only": True,
+        "ledgers": ledger_info,
+        "artifacts_indexed": len(artifacts),
+        "total_consumptions": len(recovered) + len(indeterminate),
+        "recovered_count": len(recovered),
+        "indeterminate_count": len(indeterminate),
+        "recovered": recovered,
+        "indeterminate": indeterminate,
+        "consumed_dates": consumed_dates,
+        "has_indeterminate": bool(indeterminate),
+        "blocking_reasons": (
+            ["consumo_holdout_indeterminado_presente"] if indeterminate else []
+        ),
+        "note": (
+            "Lectura solo-lectura de ledgers v1/v2/v3 y artefactos runs/latest; ningún ledger se modifica. "
+            "Un historial con entradas indeterminadas no equivale a cero consultas y bloquea la reutilización "
+            "confirmatoria de la población potencialmente afectada."
+        ),
+    }
+
+
+def _window_dates_list(window_start_day: Any, window_end_day: Any) -> Optional[List[str]]:
+    return _iso_days_between(window_start_day, window_end_day)
+
+
+def confirmatory_window_status(
+    *,
+    window_start_day: Optional[str],
+    window_end_day: Optional[str],
+    recovery: Mapping[str, Any],
+    policy_version: str = POLICY_VERSION,
+    candidate_id: Optional[str] = None,
+    predictor_fingerprint: Optional[str] = None,
+    preconditions: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Assess a prospective confirmatory window without consulting any data.
+
+    Consumption identity is independent of policy/candidate/predictor: changing
+    them never clears an observed window. The window is built to be finite,
+    with immutable start/end dates and no growth when new days arrive; in this
+    block it is always BLOCKED/NOT OPERATIONAL.
+    """
+    pre = dict(preconditions or {})
+    dates = _window_dates_list(window_start_day, window_end_day) if window_start_day and window_end_day else None
+    consumed_dates = set(str(d) for d in (recovery.get("consumed_dates") or []))
+    overlap = sorted(set(dates) & consumed_dates) if dates else []
+    blocked: List[str] = ["evaluacion_confirmatoria_deshabilitada_en_cierre_b"]
+    if not CONFIRMATORY_SUFFICIENCY_SIMULATION_AVAILABLE or not pre.get("sufficiency_simulation_completed"):
+        blocked.append("simulacion_suficiencia_no_disponible")
+    if not pre.get("baseline_compatible_and_rebaselined"):
+        blocked.append("rebaseline_explicito_no_realizado")
+    if not pre.get("prospective_trial_active"):
+        blocked.append("activacion_explicita_trial_no_realizada")
+    if not dates:
+        blocked.append("fechas_de_ventana_no_fijadas")
+    if dates and overlap:
+        blocked.append("ventana_se_solapa_con_fechas_consumidas")
+    if int(recovery.get("indeterminate_count") or 0) > 0:
+        blocked.append("consumo_holdout_indeterminado_presente_bloquea_reutilizacion_confirmatoria")
+    if not dates:
+        window_key = None
+    else:
+        # Key deliberately omits policy/candidate/predictor so changing any of
+        # them cannot reopen the same consumed calendar window.
+        window_key = _sha256_json({
+            "scope": "market_selection_props_v1",
+            "start_day": dates[0],
+            "end_day": dates[-1],
+            "dates": dates,
+        })
+    return {
+        "comparison_label": COMPARISON_LABEL,
+        "status": "blocked",
+        "operational": False,
+        "started": False,
+        "window_frozen": False,
+        "start_day": dates[0] if dates else None,
+        "end_day": dates[-1] if dates else None,
+        "window_dates": dates or [],
+        "window_key_independent_of_candidate_and_predictor": window_key,
+        "policy_version_metadata": str(policy_version),
+        "candidate_id_metadata": candidate_id,
+        "predictor_fingerprint_metadata": predictor_fingerprint,
+        "blocked_reasons": sorted(set(blocked)),
+        "overlap_with_consumed_dates": overlap,
+        "consumed_dates_count": len(consumed_dates),
+        "indeterminate_consumptions_count": int(recovery.get("indeterminate_count") or 0),
+        "single_consultation": True,
+        "immutable_dates": True,
+        "no_growth_with_new_data": True,
+        "alpha_control": {
+            "method": "bonferroni_fixed_max_windows",
+            "family_alpha": HOLDOUT_FAMILY_ALPHA,
+            "markets": HOLDOUT_MARKET_COUNT,
+            "max_confirmatory_windows": MAX_CONFIRMATORY_WINDOWS,
+            "alpha_per_market_window": ALPHA_PER_MARKET_WINDOW,
+            "bootstrap_confidence_two_sided": CONFIRMATORY_BOOTSTRAP_CONFIDENCE,
+            "justification": (
+                "Ventanas disjuntas planificadas de antemano comparten el presupuesto FWER; Bonferroni entre "
+                "mercados y ventanas evita inflación por consultas sucesivas u optional stopping. No se reasigna "
+                "alfa ni se abre una ventana nueva por cambiar política, candidato o predictor."
+            ),
+        },
+    }
+
+
+def build_confirmatory_protocol(
+    output_dir: str | Path,
+    *,
+    policy_version: str = POLICY_VERSION,
+    window_start_day: Optional[str] = None,
+    window_end_day: Optional[str] = None,
+    dataset_days: Optional[Sequence[str]] = None,
+    candidate_id: Optional[str] = None,
+    predictor_fingerprint: Optional[str] = None,
+    preconditions: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Any]:
+    recovery = recover_holdout_consumptions(output_dir)
+    window = confirmatory_window_status(
+        window_start_day=window_start_day,
+        window_end_day=window_end_day,
+        recovery=recovery,
+        policy_version=policy_version,
+        candidate_id=candidate_id,
+        predictor_fingerprint=predictor_fingerprint,
+        preconditions=preconditions,
+    )
+    blocked = sorted(set(window["blocked_reasons"] + [
+        "ventana_confirmatoria_no_fijada_ni_operativa_en_este_bloque",
+    ]))
+    public_recovery = {
+        "schema_version": recovery.get("schema_version"),
+        "artifacts_indexed": recovery.get("artifacts_indexed"),
+        "ledgers": recovery.get("ledgers"),
+        "total_consumptions": recovery.get("total_consumptions"),
+        "recovered_count": recovery.get("recovered_count"),
+        "indeterminate_count": recovery.get("indeterminate_count"),
+        "consumed_dates": recovery.get("consumed_dates"),
+        "recovered": [
+            {k: rec.get(k) for k in ("ledger_version", "ledger_filename", "market", "policy_version", "dates", "match_basis", "consulted_at")}
+            for rec in recovery.get("recovered", [])
+        ],
+        "indeterminate": [
+            {k: ind.get(k) for k in ("ledger_version", "ledger_filename", "entry_key_prefix", "consulted_at", "reason")}
+            for ind in recovery.get("indeterminate", [])
+        ],
+        "note": recovery.get("note"),
+    }
+    return {
+        "protocol_version": "market_selection_confirmatory_protocol_v3",
+        "comparison_label": COMPARISON_LABEL,
+        "status": "blocked",
+        "operational": False,
+        "started": False,
+        "window_frozen": False,
+        "window": window,
+        "blocked_reasons": blocked,
+        "dataset_days_count": len(set(str(d) for d in (dataset_days or []) if d)),
+        "dataset_days_outside_window_never_added": True,
+        "consumption_recovery": public_recovery,
+        "alpha_policy": window["alpha_control"],
+        "note": (
+            "Protocolo preparado y BLOQUEADO: no se declara iniciado ningún experimento ni ventana confirmatoria "
+            "operativa; el holdout no se consulta ni evalúa en desempeño en este bloque."
+        ),
+    }
+
+
+def create_consistent_copy(
+    source_db: str | Path,
+    output_dir: str | Path,
+    *,
+    now: Optional[datetime] = None,
+) -> Tuple[Path, Dict[str, Any], Path]:
+    """Create a consistent SQLite copy with backup API + metadata (same as wrapper)."""
+    src_path = Path(source_db).resolve()
+    if not src_path.exists():
+        raise FileNotFoundError(f"SQLite no encontrado: {src_path}")
+    copies_dir = Path(output_dir).resolve() / "copies"
+    copies_dir.mkdir(parents=True, exist_ok=True)
+    src = sqlite3.connect(f"file:{quote(src_path.as_posix(), safe='/:')}?mode=ro", uri=True)
+    dst_path = None
+    dst = None
+    try:
+        backup_started = datetime.now(timezone.utc)
+        stamp = backup_started.strftime("%Y%m%dT%H%M%SZ")
+        candidate = copies_dir / f"nba_quant_v3_consistent_copy_{stamp}.sqlite"
+        suffix = 1
+        while candidate.exists():
+            candidate = copies_dir / f"nba_quant_v3_consistent_copy_{stamp}_{suffix}.sqlite"
+            suffix += 1
+        dst_path = candidate
+        dst = sqlite3.connect(str(dst_path))
+        src.backup(dst, pages=-1, sleep=0.1)
+        dst.commit()
+        integrity = str(dst.execute("PRAGMA integrity_check").fetchone()[0])
+        journal_mode = str(dst.execute("PRAGMA journal_mode").fetchone()[0])
+        page_count = int(dst.execute("PRAGMA page_count").fetchone()[0])
+    finally:
+        if dst is not None:
+            dst.close()
+        src.close()
+    created = datetime.now(timezone.utc)
+    meta = {
+        "kind": "sqlite3_backup_api_consistent_copy",
+        "sqlite_backup_api": True,
+        "created_at_utc": created.isoformat(),
+        "backup_started_at_utc": backup_started.isoformat(),
+        "sha256": _sha256_file(dst_path),
+        "size_bytes": int(dst_path.stat().st_size),
+        "integrity_check": integrity,
+        "journal_mode": journal_mode,
+        "page_count": page_count,
+        "source_filename": src_path.name,
+        "copy_filename": dst_path.name,
+        "note": (
+            "Copia consistente creada con la API de backup de SQLite; el hash de la base activa "
+            "no se asume constante."
+        ),
+    }
+    meta_path = dst_path.with_suffix(".metadata.json")
+    _write_json_atomic(meta_path, meta)
+    return dst_path, meta, meta_path
 
 
 # ---------------------------------------------------------------------------
@@ -2641,9 +3270,8 @@ def _dataset_identity(
          str(r.get("result") or ""), str(r.get("result_source") or "")]
         for r in sorted(decision_rows, key=lambda x: str(x["id"]))
     ]
+    rows_digest = _sha256_json(id_digest_rows)
     digest = _sha256_json({
-        "policy_version": POLICY_VERSION,
-        "served_fingerprint": served_fp,
         "snapshots_count": snap_count,
         "snapshots_max_id": snap_max,
         "decision_rows": id_digest_rows,
@@ -2652,6 +3280,7 @@ def _dataset_identity(
         "snapshots_count": int(snap_count),
         "snapshots_max_id": snap_max,
         "decision_candidate_rows": len(decision_rows),
+        "decision_rows_sha256": rows_digest,
         "dataset_digest": digest,
     }
 
@@ -2682,6 +3311,8 @@ def evaluate_market_selection(
         raise FileNotFoundError(f"SQLite no encontrado: {db_file}")
     out_dir = Path(output_dir).resolve() if output_dir is not None else (db_file.parent / "market_evaluations")
     served_fp = model_fingerprint()
+    runtime_identity = predictive_runtime_identity()
+    effective_config_sha = runtime_identity["effective_config_sha256"]
     eval_sha = evaluation_code_sha256()
     policy_def_hash = policy_definition_sha256()
     policy = selection_policy()
@@ -2710,26 +3341,46 @@ def evaluate_market_selection(
     source_copy["is_consistent_copy"] = str(source_copy.get("kind") or "") in {
         "sqlite3_backup_api_consistent_copy", "sqlite3_backup_api", "consistent_sqlite_backup_copy",
     }
-    prior_ledger = _load_json_file(out_dir / HOLDOUT_LEDGER_FILENAME, default={"consulted": {}})
-    prior_consulted = prior_ledger.get("consulted") if isinstance(prior_ledger, dict) else {}
-    prior_holdout_count = len(prior_consulted) if isinstance(prior_consulted, dict) else 0
-    legacy_ledger_path = out_dir / LEGACY_HOLDOUT_LEDGER_FILENAME
-    legacy_ledger = _load_json_file(legacy_ledger_path, default=None)
-    legacy_consulted = legacy_ledger.get("consulted") if isinstance(legacy_ledger, dict) else {}
-    legacy_holdout_count = len(legacy_consulted) if isinstance(legacy_consulted, dict) else 0
+    consumption_recovery = recover_holdout_consumptions(out_dir)
+    ledger_v1_info = (consumption_recovery.get("ledgers") or {}).get("v1") or {}
+    ledger_v2_info = (consumption_recovery.get("ledgers") or {}).get("v2") or {}
     prior_holdout_summary = {
         "schema_version": LEDGER_SCHEMA_VERSION,
         "ledger_filename": HOLDOUT_LEDGER_FILENAME,
-        "previous_consulted_windows": prior_holdout_count,
+        "previous_consulted_windows": int(consumption_recovery.get("total_consumptions") or 0),
         "policy_version": POLICY_VERSION,
         "legacy_v1_ledger_filename": LEGACY_HOLDOUT_LEDGER_FILENAME,
-        "legacy_v1_ledger_present": legacy_ledger_path.exists(),
-        "legacy_v1_consulted_windows": legacy_holdout_count,
+        "legacy_v1_ledger_present": bool(ledger_v1_info.get("present")),
+        "legacy_v1_consulted_windows": int(ledger_v1_info.get("consulted_entries") or 0),
         "legacy_v1_ledger_preserved": True,
+        "legacy_v2_ledger_filename": PREVIOUS_HOLDOUT_LEDGER_FILENAME,
+        "legacy_v2_ledger_present": bool(ledger_v2_info.get("present")),
+        "legacy_v2_consulted_windows": int(ledger_v2_info.get("consulted_entries") or 0),
+        "legacy_v2_ledger_preserved": True,
+        "recovered_consumptions": int(consumption_recovery.get("recovered_count") or 0),
+        "indeterminate_consumptions": int(consumption_recovery.get("indeterminate_count") or 0),
+        "consumed_dates": list(consumption_recovery.get("consumed_dates") or []),
+        "has_indeterminate_consumption": bool(consumption_recovery.get("has_indeterminate")),
+        "consumption_recovery": {
+            "artifacts_indexed": consumption_recovery.get("artifacts_indexed"),
+            "total_consumptions": consumption_recovery.get("total_consumptions"),
+            "recovered_count": consumption_recovery.get("recovered_count"),
+            "indeterminate_count": consumption_recovery.get("indeterminate_count"),
+            "ledgers": consumption_recovery.get("ledgers"),
+            "recovered": [
+                {k: rec.get(k) for k in ("ledger_version", "ledger_filename", "market", "policy_version", "dates", "match_basis", "consulted_at")}
+                for rec in consumption_recovery.get("recovered", [])
+            ],
+            "indeterminate": [
+                {k: ind.get(k) for k in ("ledger_version", "ledger_filename", "entry_key_prefix", "consulted_at", "reason")}
+                for ind in consumption_recovery.get("indeterminate", [])
+            ],
+            "note": consumption_recovery.get("note"),
+        },
         "note": (
-            "Ledger v2 separado: el archivo v1 no se sobrescribe ni se reutiliza como ventana v2. Una ventana v2 "
-            "ya consultada con los mismos datos reutiliza el resultado archivado y con datos distintos no se vuelve "
-            "a tratar como intacta."
+            "Ledger v3 separado y solo-lectura para v1/v2: los consumos previos se heredan por fechas (o quedan "
+            "indeterminados si la clave hash no permite reconstruirlas). Cambiar de política, candidato o añadir días "
+            "no limpia un holdout ya observado ni permite reconsumir fechas consumidas/indeterminadas."
         ),
     }
 
@@ -2745,14 +3396,53 @@ def evaluate_market_selection(
         populations_by_id: Dict[str, str] = {}
         decision_light: List[Dict[str, Any]] = []
         decision_ids: List[str] = []
+        fingerprint_exclusions_by_market: Dict[str, Dict[str, Any]] = {
+            m: {"rows": 0, "by_fingerprint": {}} for m in MARKETS
+        }
+        fingerprint_exclusion_global: Dict[str, Any] = {"rows": 0, "by_fingerprint": {}}
         for row in light_rows:
             rid = str(row["id"])
             classification = classify_prediction_row(row, ctx)
             pop = str(classification.get("population") or "unclassified")
             populations_by_id[rid] = pop
-            if pop in ("diagnostic", "prospective") and str(row.get("model_fingerprint") or "") == served_fp:
-                decision_light.append(row)
-                decision_ids.append(rid)
+            row_fp = str(row.get("model_fingerprint") or "")
+            if pop in ("diagnostic", "prospective"):
+                if row_fp == served_fp:
+                    decision_light.append(row)
+                    decision_ids.append(rid)
+                else:
+                    fp_key = row_fp or "missing"
+                    fingerprint_exclusion_global["rows"] += 1
+                    fingerprint_exclusion_global["by_fingerprint"][fp_key] = (
+                        fingerprint_exclusion_global["by_fingerprint"].get(fp_key, 0) + 1
+                    )
+                    market_row = str(row.get("market") or "")
+                    if market_row in MARKETS:
+                        bucket = fingerprint_exclusions_by_market[market_row]
+                        bucket["rows"] += 1
+                        bucket["by_fingerprint"][fp_key] = bucket["by_fingerprint"].get(fp_key, 0) + 1
+        fingerprint_exclusions_global = {
+            "reason": "model_fingerprint_distinto_al_runtime_activo",
+            "rows": int(fingerprint_exclusion_global["rows"]),
+            "distinct_fingerprints": len(fingerprint_exclusion_global["by_fingerprint"]),
+            "by_fingerprint": dict(sorted(
+                fingerprint_exclusion_global["by_fingerprint"].items(), key=lambda kv: (-kv[1], kv[0])
+            )),
+            "by_market": {
+                m: {
+                    "rows": int(fingerprint_exclusions_by_market[m]["rows"]),
+                    "by_fingerprint": dict(sorted(
+                        fingerprint_exclusions_by_market[m]["by_fingerprint"].items(), key=lambda kv: (-kv[1], kv[0])
+                    )),
+                }
+                for m in MARKETS
+            },
+            "note": (
+                "Filas diagnostic/prospective de otro fingerprint excluidas por identidad del runtime activo. "
+                "No se reinterpretan como pertenecientes al modelo nuevo ni como ausencia de datos; usar "
+                "--runtime-root con la identidad/configuración que produjo esas emisiones si corresponde evaluarlas."
+            ),
+        }
         population_summary = _build_population_summary(
             light_rows, served_fp=served_fp,
             populations_by_id=populations_by_id, invalidated=invalid_pred,
@@ -2929,6 +3619,7 @@ def evaluate_market_selection(
                 _record_canonical(market, rec, category="excluida_pre_resultado", exclusion_reason="incumbent_payload_mismatch")
                 continue
             funnel["incumbent_valid"] += 1
+            payload_market_style = str(payload.get("market_style") or "").strip().lower() or "unknown"
 
             side = str(row.get("side") or "").strip().lower()
             line = _finite(row.get("line"))
@@ -3022,6 +3713,9 @@ def evaluate_market_selection(
                 "m0_reason": m0_reason,
                 "stat_weight": stat_weight,
                 "market_vig_pct": _finite(payload.get("market_vig_pct")),
+                "market_style": payload_market_style,
+                "devig_method": str(payload.get("devig_method") or "").strip().lower() or None,
+                "anchor_kind": payload.get("anchor_kind"),
                 "payload_distribution": payload_distribution,
                 "distribution": payload_distribution,
                 "projection": projection,
@@ -3075,13 +3769,33 @@ def evaluate_market_selection(
     finally:
         conn.close()
 
+    # One shared chronological partition across all markets and populations
+    # (with/without M0). Uses the union of canonical opportunity days plus
+    # any base-eligible day, then assigns the same day->split map everywhere.
+    shared_days = sorted({
+        day
+        for m in MARKETS
+        for day in (
+            set(market_canonical_days.get(m) or set())
+            | {str(r.get("match_day")) for r in market_eligible.get(m, []) if r.get("match_day")}
+            | {str(r.get("match_day")) for r in market_base.get(m, []) if r.get("match_day")}
+        )
+        if day
+    })
+    shared_split_days = _split_days(shared_days)
+    confirmatory_protocol = build_confirmatory_protocol(
+        out_dir,
+        policy_version=POLICY_VERSION,
+        dataset_days=shared_days,
+    )
+
     # Deterministic run identity includes policy, served model, evaluation code,
-    # dataset digest and bootstrap/seed settings. It is known before evaluating
-    # markets because no result-dependent field enters the identity.
+    # runtime config identity, dataset digest and bootstrap/seed settings.
     run_seed = {
         "policy_version": POLICY_VERSION,
         "policy_definition_sha256": policy_def_hash,
         "served_fingerprint": served_fp,
+        "effective_config_sha256": effective_config_sha,
         "evaluation_code_sha256": eval_sha,
         "dataset_digest": dataset_identity["dataset_digest"],
         "bootstrap_samples": int(bootstrap_samples),
@@ -3291,6 +4005,16 @@ def evaluate_market_selection(
             "canonical_days": sorted(market_canonical_days[market]),
             "base_eligible_days": base_days,
             "resolved_days": resolved_days,
+            "fingerprint_excluded_rows": int((fingerprint_exclusions_by_market.get(market) or {}).get("rows", 0)),
+            "fingerprint_exclusions": {
+                "rows": int((fingerprint_exclusions_by_market.get(market) or {}).get("rows", 0)),
+                "by_fingerprint": dict((fingerprint_exclusions_by_market.get(market) or {}).get("by_fingerprint", {})),
+            },
+            "shared_split_days_assigned": {
+                "train": len(shared_split_days.get("train") or []),
+                "val": len(shared_split_days.get("val") or []),
+                "holdout": len(shared_split_days.get("holdout") or []),
+            },
             "exclusions_by_reason": dict(sorted(funnel.items())),
             "expanded_coverage": expanded,
         }
@@ -3314,6 +4038,11 @@ def evaluate_market_selection(
             dataset_digest=dataset_identity["dataset_digest"],
             run_id=run_id,
             now_iso=now_iso,
+            persist=persist,
+            shared_split_days=shared_split_days,
+            shared_days=shared_days,
+            predictive_runtime=runtime_identity,
+            fingerprint_exclusions=fingerprint_exclusions_by_market[market],
         )
         entry["non_m0_contrasts"] = _evaluate_non_m0_contrasts(
             market,
@@ -3321,6 +4050,8 @@ def evaluate_market_selection(
             bootstrap_samples=bootstrap_samples,
             seed=seed,
             n_bins=n_bins,
+            split_days=shared_split_days,
+            shared_days=shared_days,
         )
         entry["coverage"] = coverage_by_market[market]
         decision_entries[market] = entry
@@ -3340,6 +4071,12 @@ def evaluate_market_selection(
         summary_markets.append({
             "market": market,
             "label": MARKET_LABELS_ES[market],
+            "comparison_label": COMPARISON_LABEL,
+            "evidence_scope": "development_exploratory_only",
+            "holdout_performance_computed": False,
+            "fingerprint_exclusions": dict(entry.get("fingerprint_exclusions") or {}),
+            "procedure_identity": entry.get("procedure_identity") or {},
+            "rows_digests": entry.get("rows_digests") or {},
             "served_model": {
                 "label": catalog["markets"][market]["distribution_label"],
                 "primary_family": catalog["markets"][market]["primary_family"],
@@ -3356,13 +4093,18 @@ def evaluate_market_selection(
             "decision": {
                 "status": decision.get("status"),
                 "status_label": decision.get("status_label"),
+                "comparison_label": decision.get("comparison_label", COMPARISON_LABEL),
+                "evidence_scope": decision.get("evidence_scope", "development_exploratory_only"),
+                "confirmatory": decision.get("confirmatory", False),
                 "candidate_id": decision.get("candidate_id"),
                 "candidate_label": decision.get("candidate_label"),
+                "exploratory_candidate_id": decision.get("exploratory_candidate_id"),
                 "incumbent_retained": decision.get("incumbent_retained", True),
                 "promotion_eligible": decision.get("promotion_eligible", False),
                 "reason_codes": decision.get("reason_codes", []),
                 "missing": decision.get("missing", []),
                 "what_next": decision.get("what_next", []),
+                "confirmation": decision.get("confirmation"),
                 "summary": decision.get("summary", entry.get("summary_evidence", "")),
             },
             "aliases": entry.get("aliases", {}),
@@ -3404,17 +4146,25 @@ def evaluate_market_selection(
         })
 
     decision_counts = Counter((m["decision"]["status"] or "unknown") for m in summary_markets)
+    holdout_consulted_any = False
+    promotion_ready = []
     summary = {
         "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
         "run_id": run_id,
         "generated_at_utc": now_iso,
         "policy_version": POLICY_VERSION,
         "policy_definition_sha256": policy_def_hash,
+        "comparison_label": COMPARISON_LABEL,
+        "evidence_scope": "development_exploratory_only",
+        "previous_policy_version": PREVIOUS_POLICY_VERSION,
+        "previous_policy_definition_sha256": PREVIOUS_POLICY_DEFINITION_SHA256,
         "legacy_policy_version": LEGACY_POLICY_VERSION,
         "legacy_policy_definition_sha256": LEGACY_POLICY_DEFINITION_SHA256,
         "served_model_version": config.VERSION,
         "served_model_fingerprint": served_fp,
+        "effective_config_sha256": effective_config_sha,
         "evaluation_code_sha256": eval_sha,
+        "evaluator_code_sha256": eval_sha,
         "source_git_commit": source_git_commit(),
         "source_database": {
             "db_filename": db_file.name,
@@ -3425,33 +4175,53 @@ def evaluate_market_selection(
         },
         "source_copy": dict(source_copy),
         "dataset_identity": dataset_identity,
+        "fingerprint_exclusions": fingerprint_exclusions_global,
+        "confirmatory_protocol": confirmatory_protocol,
         "coverage_definitions": coverage_definitions,
         "coverage_by_market": coverage_by_market,
         "prior_holdout_consultations": prior_holdout_summary,
+        "holdout_consulted": False,
+        "holdout_performance_computed": False,
+        "holdout_performance_enabled": False,
+        "confirmatory_evaluation_enabled": False,
         "decision_counts": dict(sorted(decision_counts.items())),
         "markets": summary_markets,
         "synthetic_lines_used_in_decision": False,
         "m0_reference_requires_two_way_pair": True,
-        "note": "Evaluación read-only: no modifica pesos, modelo servido, active_weights, trial, apuestas ni baseline.",
+        "persist": bool(persist),
+        "note": "Evaluación read-only exploratoria (desarrollo): no modifica pesos, modelo servido, active_weights, trial, apuestas ni baseline; holdout no consultado ni evaluado en desempeño.",
     }
     artifact = {
         "artifact_schema_version": ARTIFACT_SCHEMA_VERSION,
         "run_id": run_id,
         "generated_at_utc": now_iso,
+        "comparison_label": COMPARISON_LABEL,
+        "evidence_scope": "development_exploratory_only",
         "policy": policy,
         "served_model": catalog,
         "identity": {
             "served_model_fingerprint": served_fp,
+            "evaluator_code_sha256": eval_sha,
             "evaluation_code_sha256": eval_sha,
             "policy_version": POLICY_VERSION,
             "policy_definition_sha256": policy_def_hash,
             "source_git_commit": source_git_commit(),
             "dataset_digest": dataset_identity["dataset_digest"],
+            "predictive_runtime": {
+                "served_model_fingerprint": served_fp,
+                "effective_config_sha256": effective_config_sha,
+                "config_root": runtime_identity.get("config_root"),
+                "runtime_root": runtime_identity.get("runtime_root"),
+                "runtime_root_requested": runtime_identity.get("runtime_root_requested"),
+                "runtime_root_verified": runtime_identity.get("runtime_root_verified"),
+            },
             "separation_note": (
-                "served_model_fingerprint cubre models/collectors/utils/config; evaluation_code_sha256 cubre "
-                "tools/market_selection.py y policy_definition_sha256 cubre la política congelada v2 (que declara "
-                "supersedes v1 y su hash). La evaluación no modifica los archivos del modelo servido ni sus "
-                "exclusiones de fingerprint."
+                "Identidades separadas: (a) evaluator_code_sha256 cubre tools/market_selection.py; "
+                "(b) predictive_runtime.served_model_fingerprint cubre models/collectors/utils/config y "
+                "effective_config_sha256 cubre la configuración efectiva del runtime activo (runtime-root incluido); "
+                "(c) dataset_digest cubre solo los datos evaluados. policy_definition_sha256 cubre la política "
+                "congelada v3 (que declara supersedes v2 y su hash). La evaluación no modifica el modelo servido ni "
+                "sus exclusiones de fingerprint."
             ),
         },
         "source": {
@@ -3463,12 +4233,18 @@ def evaluate_market_selection(
         "source_copy": dict(source_copy),
         "coverage_definitions": coverage_definitions,
         "coverage_by_market": coverage_by_market,
+        "fingerprint_exclusions": fingerprint_exclusions_global,
+        "confirmatory_protocol": confirmatory_protocol,
         "prior_holdout_consultations": prior_holdout_summary,
         "populations": population_summary,
         "dataset_identity": dataset_identity,
         "time_cuts": {
             "generated_at_utc": now_iso,
-            "split_method": "chronological_match_day_blocks_60_20_20",
+            "split_method": "shared_chronological_match_day_blocks_60_20_20",
+            "all_days": shared_days,
+            "shared_split_days": {
+                name: list(shared_split_days.get(name) or []) for name in ("train", "val", "holdout")
+            },
             "per_market": {
                 m: decision_entries[m].get("time_cuts") for m in MARKETS
             },
@@ -3491,9 +4267,10 @@ def evaluate_market_selection(
         },
         "markets": decision_entries,
         "summary": summary,
-        "holdout_ledger_used": holdout_consulted_any,
-        "promotion_ready_markets": promotion_ready,
-        "holdout_consulted": holdout_consulted_any,
+        "holdout_ledger_used": False,
+        "promotion_ready_markets": [],
+        "holdout_consulted": False,
+        "holdout_performance_computed": False,
         "no_model_changes": True,
     }
     if persist:
@@ -3537,15 +4314,19 @@ def render_console_summary(artifact: Mapping[str, Any]) -> str:
     summary = artifact.get("summary") or {}
     source_copy = artifact.get("source_copy") or {}
     lines = [
-        f"Evaluación de selección por mercado — run_id={artifact.get('run_id')}",
+        f"Evaluación de selección por mercado — run_id={artifact.get('run_id')} · alcance={summary.get('comparison_label', COMPARISON_LABEL)}",
         f"Fecha UTC: {artifact.get('generated_at_utc')}",
         f"Política: {artifact.get('policy', {}).get('policy_version')} (esquema {artifact.get('artifact_schema_version')}, hash definición {str(artifact.get('policy', {}).get('policy_definition_sha256') or '')[:16]}…) · fingerprint vigente: {artifact.get('identity', {}).get('served_model_fingerprint', '')[:16]}…",
-        f"Evaluador: {str(artifact.get('identity', {}).get('evaluation_code_sha256') or '')[:16]}… · Dataset: {artifact.get('dataset_identity', {}).get('dataset_digest', '')[:16]}… · filas candidatas: {artifact.get('dataset_identity', {}).get('decision_candidate_rows')}",
+        f"Evaluador: {str(artifact.get('identity', {}).get('evaluation_code_sha256') or '')[:16]}… · config efectiva: {str(artifact.get('identity', {}).get('predictive_runtime', {}).get('effective_config_sha256') or '')[:16]}… · Dataset: {artifact.get('dataset_identity', {}).get('dataset_digest', '')[:16]}… · filas candidatas: {artifact.get('dataset_identity', {}).get('decision_candidate_rows')}",
         f"Copia evaluada: {source_copy.get('copy_filename', '—')} · tipo={source_copy.get('kind')} · creada={source_copy.get('created_at_utc', '—')} · sha256={source_copy.get('sha256', '—')}",
         "Poblaciones: " + ", ".join(
             f"{pop}={info.get('total_rows', 0)}" for pop, info in (artifact.get("populations") or {}).items()
         ),
-        f"Consultas previas de holdout registradas: {(summary.get('prior_holdout_consultations') or {}).get('previous_consulted_windows', 0)}",
+        f"Exclusiones por fingerprint distinto: {(summary.get('fingerprint_exclusions') or {}).get('rows', 0)} filas en {(summary.get('fingerprint_exclusions') or {}).get('distinct_fingerprints', 0)} fingerprint(s)",
+        f"Consumos holdout heredados: {(summary.get('prior_holdout_consultations') or {}).get('previous_consulted_windows', 0)} "
+        f"(reconstruidos={(summary.get('prior_holdout_consultations') or {}).get('recovered_consumptions', 0)}, "
+        f"indeterminados={(summary.get('prior_holdout_consultations') or {}).get('indeterminate_consumptions', 0)}) · "
+        f"holdout consultado={summary.get('holdout_consulted', False)} · protocolo confirmatorio={(summary.get('confirmatory_protocol') or {}).get('status', 'blocked')}",
         "Cobertura por mercado (unidades: oportunidades canónicas; antes de interpretar métricas):",
     ]
     for market in MARKETS:
@@ -3588,11 +4369,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     parser.add_argument("--db", default=config.DB_PATH, help="Ruta SQLite de solo lectura.")
     parser.add_argument("--output-dir", default=None, help="Directorio local de artefactos (por defecto data/market_evaluations junto a la DB).")
+    parser.add_argument("--runtime-root", default=str(_RUNTIME_ROOT) if _RUNTIME_ROOT else None, help="Raíz de runtime verificada (config/models/utils) cuyas emisiones se evalúan; debe pasarse al arrancar el proceso.")
     parser.add_argument("--bootstrap-samples", type=int, default=DEFAULT_BOOTSTRAP_SAMPLES)
     parser.add_argument("--seed", type=int, default=DEFAULT_SEED)
     parser.add_argument("--n-bins", type=int, default=DEFAULT_N_BINS)
     parser.add_argument("--json", action="store_true", help="Imprimir el resumen JSON además del resumen legible.")
-    parser.add_argument("--no-write", action="store_true", help="No escribir artefactos/ledger (solo inspección).")
+    parser.add_argument("--no-write", action="store_true", help="No escribir artefactos/ledger/registro (solo inspección).")
     parser.add_argument("--now", default=None, help="Timestamp UTC ISO opcional para reproducibilidad de pruebas.")
     parser.add_argument(
         "--copy-metadata",

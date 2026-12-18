@@ -16,6 +16,7 @@ from models.team_models import train_team_models,game_projections
 from tools.market_selection import (
     POLICY_VERSION as MARKET_SELECTION_POLICY_VERSION,
     artifact_summary_for_api,
+    create_consistent_copy,
     evaluate_market_selection,
     load_latest_artifact,
     selection_policy as market_selection_policy,
@@ -52,19 +53,27 @@ def register_research_routes(app,get_db,verify_token,refresh_lock,refresh):
         # selection_lock is acquired by start_market_selection before queuing and
         # released here in finally; do not re-acquire it in this worker.
         try:
+            out_dir = Path(str(db_path)).resolve().parent / "market_evaluations"
+            selection_state.update(
+                stage="creating_consistent_copy",
+                message="Creando copia consistente con la API de backup de SQLite…",
+                error=None, run_id=None,
+            )
+            copy_path, copy_meta, _meta_path = create_consistent_copy(db_path, out_dir)
             selection_state.update(
                 stage="evaluating",
-                message="Comparando mercados sobre filas congeladas y resultados R8 verificados…",
+                message="Comparando mercados sobre la copia consistente y resultados R8 verificados (alcance exploratorio; holdout no evaluado)…",
                 error=None, run_id=None,
             )
             artifact = evaluate_market_selection(
-                db_path,
-                output_dir=Path(str(db_path)).resolve().parent / "market_evaluations",
+                copy_path,
+                output_dir=out_dir,
                 persist=True,
+                copy_metadata=copy_meta,
             )
             selection_state.update(
                 stage="done",
-                message="Evaluación terminada; revisa la decisión por mercado y sus detalles.",
+                message="Evaluación exploratoria terminada; revisa la decisión por mercado y sus detalles.",
                 run_id=artifact.get("run_id"),
                 error=None,
             )

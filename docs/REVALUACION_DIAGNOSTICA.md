@@ -168,9 +168,11 @@ encadena:
    `journal_mode`, `page_count`, tamaño y SHA-256; escribe metadato junto a la
    copia (`kind=sqlite3_backup_api_consistent_copy`, `sqlite_backup_api=true`,
    fechas UTC, hash, integridad).
-4. **Evaluación**: ejecuta `tools/market_selection.py` (v2 actual) en modo
-   read-only sobre la copia con `copy_metadata`, escribiendo artefactos locales
-   en `output_dir/runs/` y `latest.json`.
+4. **Evaluación**: ejecuta `tools/market_selection.py` (v3 exploratoria actual)
+   en modo read-only sobre la copia con `copy_metadata`, escribiendo artefactos
+   locales en `output_dir/runs/` y `latest.json`. La evaluación v3 es
+   exploratoria de desarrollo: no consulta ni calcula desempeño del holdout, no
+   produce confirmación y deja el protocolo confirmatorio bloqueado.
 5. **Informe**: genera `output_dir/reports/<run_id>.md` y `latest.md` con el
    contrato de la sección 5 y tabla de cobertura antes de métricas/decisiones.
 
@@ -193,8 +195,9 @@ escribir en la SQLite de staging:
   los helpers existentes (`settlement_schedule`, `results_espn_<fecha>`,
   `results_nba_unavailable`), nunca snapshots de inferencia/picks/trial.
 - Archivos locales en `output_dir`: copias `copies/*.sqlite` + metadatos,
-  artefactos `runs/*.json`, `latest.json`, `reports/*.md` (y ledger/registro v2
-  sólo si se consulta holdout/crea propuesta). Todo es local/ignorado por Git.
+  artefactos `runs/*.json`, `latest.json`, `reports/*.md`. En cierre B/v3 no se
+  crean ledger ni registro de propuestas; los ledgers v1/v2 existentes sólo se
+  leen para heredar consumos. Todo es local/ignorado por Git.
 
 No escribe `predictions`, `prediction_observations`, `prediction_lineage`,
 `lineage_provenance`, `bets`, `settlement_audit`, `bankroll_state`,
@@ -280,14 +283,16 @@ consulta el holdout para elegir versiones y no liquida apuestas.
 5. Motivos de exclusión (pre-resultado, invalidadas, duplicados, base M0 y
    población sin M0).
 6. Partidos y jornadas distintos por mercado, con M0 y sin M0.
-7. Estado del holdout (ledger v2, consultas previas, estado v1 preservado y
-   estado por mercado).
+7. Estado del holdout (ledger v3 no escrito en este bloque; consumos
+   heredados v1/v2/v3 reconstruidos o indeterminados, v1/v2 preservados;
+   protocolo confirmatorio v3 bloqueado/no operativo y estado por mercado).
 
 **Después de la cobertura**
 
-8. Métricas permitidas por la política e incertidumbre (validación y
-   contrastes sin M0; holdout sólo si fue consultado una vez; si no hay
-   condiciones se declara explícitamente “sin métricas ni ganadores”).
+8. Métricas permitidas por la política e incertidumbre (solo desarrollo:
+   validación y contrastes sin M0; el holdout no se consulta ni evalúa en
+   desempeño; si no hay condiciones se declara explícitamente “sin métricas ni
+   ganadores”).
 9. Decisión por mercado (estado, candidato, vigente retenido, elegibilidad de
    promoción, motivos y qué falta).
 10. Limitaciones declaradas (validación no es confirmación, M0 para promoción,

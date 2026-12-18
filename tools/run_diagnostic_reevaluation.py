@@ -719,7 +719,7 @@ def _market_metrics_section(artifact: Mapping[str, Any]) -> str:
             any_metric = True
             lines.append(f"### {label}")
             lines.append("")
-            lines.append("| Candidato | n pareado | clusters | Brier dif. | IC95 Brier | LogLoss dif. | IC95 LogLoss | Cobertura | Elegible holdout |")
+            lines.append("| Candidato (exploratorio) | n pareado | clusters | Brier dif. | IC95 Brier | LogLoss dif. | IC95 LogLoss | Cobertura | Elegible exploratorio |")
             lines.append("|---|---:|---:|---:|---|---:|---|---:|---|")
             for cid, block in sorted(val_cands.items()):
                 diff = block.get("paired_differences") or {}
@@ -730,7 +730,7 @@ def _market_metrics_section(artifact: Mapping[str, Any]) -> str:
                     f"| {cid} | {block.get('paired_n', 0)} | {block.get('paired_clusters', 0)} | "
                     f"{b.get('mean') if b.get('mean') is not None else '—'} | {_fmt_ci((b.get('ci') or {}).get('0.950000'))} | "
                     f"{ll.get('mean') if ll.get('mean') is not None else '—'} | {_fmt_ci((ll.get('ci') or {}).get('0.950000'))} | "
-                    f"{block.get('coverage_pct', 0)}% | {sel.get('eligible_for_holdout', False)} |"
+                    f"{block.get('coverage_pct', 0)}% | {sel.get('eligible_for_exploratory_candidate', False)} |"
                 )
             hold = m.get("holdout_state") or {}
             if hold.get("consulted"):
@@ -900,11 +900,24 @@ def render_report(
     lines.append("## 7. Estado del holdout")
     lines.append("")
     prior = summary.get("prior_holdout_consultations") or {}
-    lines.append(f"- Ledger v2: `{prior.get('ledger_filename', 'holdout_ledger_v2.json')}`; consultas previas v2: {prior.get('previous_consulted_windows', 0)}; ledger v1 presente: {prior.get('legacy_v1_ledger_present', False)} (consultas v1: {prior.get('legacy_v1_consulted_windows', 0)}; preservado sin sobrescribir).")
+    protocol = summary.get("confirmatory_protocol") or {}
+    lines.append(
+        f"- Ledger v3: `{prior.get('ledger_filename', 'holdout_ledger_v3.json')}` (no escrito en este bloque); "
+        f"consumos heredados v1/v2/v3: {prior.get('previous_consulted_windows', 0)} "
+        f"(reconstruidos={prior.get('recovered_consumptions', 0)}, indeterminados={prior.get('indeterminate_consumptions', 0)}); "
+        f"v1 presente={prior.get('legacy_v1_ledger_present', False)} (consultas={prior.get('legacy_v1_consulted_windows', 0)}); "
+        f"v2 presente={prior.get('legacy_v2_ledger_present', False)} (consultas={prior.get('legacy_v2_consulted_windows', 0)}); "
+        "ambos preservados sin sobrescribir."
+    )
+    lines.append(
+        f"- Protocolo confirmatorio v3: estado={protocol.get('status', 'blocked')}; operativo={protocol.get('operational', False)}; "
+        f"iniciado={protocol.get('started', False)}; motivos={', '.join(protocol.get('blocked_reasons') or []) or '—'}."
+    )
+    lines.append("- Holdout consultado en esta corrida: False; desempeño del holdout: no calculado (cerrado en cierre B).")
     for m in markets:
         hs = m.get("holdout_state") or {}
         lines.append(
-            f"- {m.get('label')}: consultado={hs.get('consulted', False)}; reutilizado={hs.get('reused_archived_result', False)}; estado={hs.get('status', 'not_consulted')}."
+            f"- {m.get('label')}: consultado={hs.get('consulted', False)}; reutilizado={hs.get('reused_archived_result', False)}; estado={hs.get('status', 'not_consulted')}; desempeño_calculado={hs.get('performance_metrics_computed', False)}."
         )
     lines.append("")
     lines.append("---")
@@ -928,7 +941,8 @@ def render_report(
     lines.append("")
     lines.append("### 8.3 Limitaciones")
     lines.append("")
-    lines.append("- No se afirma superioridad predictiva, calibración futura ni rentabilidad; las métricas de validación no son confirmación holdout.")
+    lines.append("- Toda comparación es exploratoria de desarrollo; no se afirma superioridad predictiva, calibración futura ni rentabilidad. El holdout no se consultó ni se evaluó en desempeño.")
+    lines.append("- La confirmación está deshabilitada hasta una simulación de suficiencia; el protocolo de ventana confirmatoria está preparado y bloqueado.")
     lines.append("- Los contrastes sin M0 (calibración/componentes/distribuciones crudas) no sustituyen la confirmación de un challenger final mezclado con M0; la decisión de promoción usa la intersección con M0 válido.")
     lines.append("- La dependencia residual entre jornadas (back-to-back, forma, misma temporada) no la elimina el bootstrap agrupado por partido.")
     lines.append("- Las líneas sintéticas no participan en la decisión; cualquier métrica de proyección usa payload congelado y no es intervalo oficial del modelo.")

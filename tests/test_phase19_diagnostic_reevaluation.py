@@ -317,7 +317,7 @@ def test_main_chains_copy_evaluation_and_report_without_bets_or_holdout(tmp_path
     assert rc == 0
     latest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
     summary = latest["summary"]
-    assert latest["policy"]["policy_version"] == ms.POLICY_VERSION == "market_selection_policy_v2"
+    assert latest["policy"]["policy_version"] == ms.POLICY_VERSION == "market_selection_policy_v3"
     assert latest["artifact_schema_version"] == ms.ARTIFACT_SCHEMA_VERSION
     assert summary["policy_version"] == ms.POLICY_VERSION
     assert summary["source_copy"]["kind"] == "sqlite3_backup_api_consistent_copy"

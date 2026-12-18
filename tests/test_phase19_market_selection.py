@@ -308,7 +308,8 @@ def test_selection_requires_calibration_and_optimization_guards():
 
 
 def test_changing_test_rows_does_not_change_selection_or_pre_test_calibration(tmp_path):
-    # Same training/validation, flipped holdout outcomes.
+    # Same training/validation, flipped holdout outcomes: v3 closes holdout
+    # performance, so the entire exploratory result must be identical.
     db_normal, _ = _fixture_db(tmp_path / "normal", holdout_mode="normal")
     db_flip, _ = _fixture_db(tmp_path / "flip", holdout_mode="flip")
     a = _evaluate(db_normal, tmp_path / "normal" / "eval")
@@ -316,19 +317,30 @@ def test_changing_test_rows_does_not_change_selection_or_pre_test_calibration(tm
     ma = a["markets"][MARKET]
     mb = b["markets"][MARKET]
     assert ma["decision"]["candidate_id"] is not None
-    assert ma["decision"]["status"] == "candidato_confirmado_evaluacion_reservada_elegible_promocion"
-    assert mb["decision"]["status"] != ma["decision"]["status"]
-    assert ma["decision"]["incumbent_retained"] is False
-    assert mb["decision"]["incumbent_retained"] is True
+    assert ma["decision"]["status"] == "candidato_superior_validacion_exploratorio"
+    assert mb["decision"]["status"] == ma["decision"]["status"]
+    assert ma["decision"]["comparison_label"] == "exploratorio"
+    assert ma["decision"]["promotion_eligible"] is False
+    assert ma["decision"]["incumbent_retained"] is True
     assert ma["aliases"] == mb["aliases"]
     assert ma["splits"] == mb["splits"]
     assert ma["calibration"]["platt_train_fit"] == mb["calibration"]["platt_train_fit"]
-    assert ma["calibration"]["holdout_fit"] == mb["calibration"]["holdout_fit"]
+    assert ma["calibration"]["holdout_fit"] is None and mb["calibration"]["holdout_fit"] is None
     assert ma["validation"]["candidates"].keys() == mb["validation"]["candidates"].keys()
     for cand in ma["validation"]["candidates"]:
         assert ma["validation"]["candidates"][cand]["selection_eligibility"] == mb["validation"]["candidates"][cand]["selection_eligibility"]
         assert ma["validation"]["candidates"][cand]["paired_differences"] == mb["validation"]["candidates"][cand]["paired_differences"]
-    assert ma["metrics"]["holdout"] != mb["metrics"]["holdout"]
+    assert ma["metrics"] == mb["metrics"]
+    assert "holdout" not in ma["metrics"]
+    assert ma["projection_metrics"]["holdout"] == {
+        "status": "withheld", "metrics_computed": False,
+        "reason": "holdout_performance_disabled_phase19_closure_b",
+    }
+    assert ma["holdout_state"]["consulted"] is False
+    assert a["holdout_consulted"] is False
+    out_dir = tmp_path / "normal" / "eval"
+    assert not (out_dir / ms.HOLDOUT_LEDGER_FILENAME).exists()
+    assert not (out_dir / ms.PROMOTION_REGISTRY_FILENAME).exists()
 
 
 def test_paired_population_and_coverage_loss_are_explicit(tmp_path):
@@ -458,11 +470,14 @@ def test_pending_holdout_gives_pending_confirmation_without_consulting_holdout(t
     db_path, _ = _fixture_db(tmp_path / "pending", holdout_mode="pending")
     art = _evaluate(db_path, tmp_path / "pending" / "eval")
     market = art["markets"][MARKET]
-    assert market["decision"]["status"] == "candidato_superior_validacion_pendiente_confirmacion"
+    assert market["decision"]["status"] == "candidato_superior_validacion_exploratorio"
     assert market["decision"]["candidate_id"] is not None
+    assert market["decision"]["comparison_label"] == "exploratorio"
+    assert market["decision"]["promotion_eligible"] is False
     assert market["holdout_state"]["consulted"] is False
-    assert market["promotion_proposal"]["status"] == "pending_confirmation"
+    assert market["promotion_proposal"]["status"] == "none"
     assert market["promotion_proposal"]["eligible"] is False
+    assert not (tmp_path / "pending" / "eval" / ms.HOLDOUT_LEDGER_FILENAME).exists()
 
 
 def test_incumbent_retained_when_challengers_do_not_beat_validation(tmp_path):
@@ -486,35 +501,40 @@ def test_identical_inputs_reproduce_decision_and_holdout_reuse_ledger(tmp_path):
     second = _evaluate(db_path, out)
     entry1 = first["markets"][MARKET]
     entry2 = second["markets"][MARKET]
-    assert entry1["decision"]["status"] == entry2["decision"]["status"] == "candidato_confirmado_evaluacion_reservada_elegible_promocion"
+    assert entry1["decision"]["status"] == entry2["decision"]["status"] == "candidato_superior_validacion_exploratorio"
     assert entry1["decision"]["candidate_id"] == entry2["decision"]["candidate_id"]
+    assert entry1["decision"]["comparison_label"] == "exploratorio"
     assert entry1["validation"]["candidates"] == entry2["validation"]["candidates"]
     assert entry1["calibration"]["platt_train_fit"] == entry2["calibration"]["platt_train_fit"]
-    assert entry1["calibration"]["holdout_fit"] == entry2["calibration"]["holdout_fit"]
-    assert entry1["holdout"]["paired"] == entry2["holdout"]["paired"]
+    assert entry1["calibration"]["holdout_fit"] == entry2["calibration"]["holdout_fit"] is None
+    assert entry1["holdout"]["paired"] is None and entry2["holdout"]["paired"] is None
+    assert entry1["holdout_state"]["consulted"] is False
+    assert entry2["holdout_state"]["consulted"] is False
     assert entry1["holdout_state"]["reused_archived_result"] is False
-    assert entry2["holdout_state"]["reused_archived_result"] is True
-    assert entry2["holdout_state"]["consulted"] is True
     # Fresh output dir with same data yields same decision deterministically.
     third = _evaluate(db_path, tmp_path / "repeat" / "eval2")
     assert third["markets"][MARKET]["decision"]["status"] == entry1["decision"]["status"]
     assert third["markets"][MARKET]["decision"]["candidate_id"] == entry1["decision"]["candidate_id"]
     assert third["run_id"] == first["run_id"]
-    ledger = json.loads((out / ms.HOLDOUT_LEDGER_FILENAME).read_text(encoding="utf-8"))
-    assert ledger["schema_version"] == ms.LEDGER_SCHEMA_VERSION
-    assert ledger["consulted"]
-    proposals = json.loads((out / ms.PROMOTION_REGISTRY_FILENAME).read_text(encoding="utf-8"))
-    assert proposals["proposals"]
-    assert all(p["status"] in ("pending_confirmation", "ready_for_separate_promotion") for p in proposals["proposals"])
-    assert first["identity"]["policy_version"] == ms.POLICY_VERSION == "market_selection_policy_v2"
+    # v3 never writes ledgers/proposals while confirmation is disabled.
+    assert not (out / ms.HOLDOUT_LEDGER_FILENAME).exists()
+    assert not (out / ms.PROMOTION_REGISTRY_FILENAME).exists()
+    assert first["identity"]["policy_version"] == ms.POLICY_VERSION == "market_selection_policy_v3"
     assert first["identity"]["policy_definition_sha256"] == ms.policy_definition_sha256()
+    assert first["identity"]["policy_definition_sha256"] != ms.PREVIOUS_POLICY_DEFINITION_SHA256
     assert first["identity"]["policy_definition_sha256"] != ms.LEGACY_POLICY_DEFINITION_SHA256
-    assert first["policy"]["policy_lineage"]["supersedes"] == ms.LEGACY_POLICY_VERSION
-    # v1 ledger preserved verbatim and not reused as v2 ledger.
+    assert first["policy"]["policy_lineage"]["supersedes"] == ms.PREVIOUS_POLICY_VERSION
+    # v1 ledger preserved verbatim; its undated hash entry is reported as an
+    # indeterminate inherited consumption, never as zero consultations.
     assert (out / ms.LEGACY_HOLDOUT_LEDGER_FILENAME).read_text(encoding="utf-8") == legacy_text
-    assert second["summary"]["prior_holdout_consultations"]["legacy_v1_ledger_present"] is True
-    assert second["summary"]["prior_holdout_consultations"]["legacy_v1_consulted_windows"] == 1
-    assert second["summary"]["prior_holdout_consultations"]["previous_consulted_windows"] >= 1
+    prior = second["summary"]["prior_holdout_consultations"]
+    assert prior["legacy_v1_ledger_present"] is True
+    assert prior["legacy_v1_consulted_windows"] == 1
+    assert prior["previous_consulted_windows"] == 1
+    assert prior["recovered_consumptions"] == 0
+    assert prior["indeterminate_consumptions"] == 1
+    assert second["summary"]["confirmatory_protocol"]["status"] == "blocked"
+    assert second["summary"]["confirmatory_protocol"]["operational"] is False
 
 
 def test_evaluating_candidates_does_not_change_model_weights_trial_bets_or_db(tmp_path):
@@ -593,7 +613,8 @@ def test_lab_flow_matches_served_model_and_excludes_duplicate_alias_candidates(t
     assert "normal" in market["aliases"]
     assert "normal" not in market["validation"]["candidates"]
     assert market["served_model"]["probability_source"].startswith("predictions.p_model")
-    assert market["decision"]["status"] == "candidato_confirmado_evaluacion_reservada_elegible_promocion"
+    assert market["decision"]["status"] == "candidato_superior_validacion_exploratorio"
+    assert market["decision"]["promotion_eligible"] is False
 
 
 def over_under_probability_for_test(stat_key, proj, std, line, samples, extra):
@@ -818,3 +839,492 @@ def test_candidate_conditional_metrics_use_conditional_space_and_push_flagged():
     bins = ms.calibration_bins([0.05, 0.95], [0.0, 1.0], n_bins=10)
     assert len(bins) == 10
     assert bins[0]["n"] == 1 and bins[-1]["n"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Cierre B — Parte I (evaluador, protocolo v3 y observaciones)
+# ---------------------------------------------------------------------------
+
+def test_i1_no_write_mode_does_not_write_artifacts_ledger_or_registry(tmp_path):
+    db_path, _ = _fixture_db(tmp_path / "i1")
+    out = tmp_path / "i1" / "inspect"
+    out.mkdir(parents=True)
+    v1_sentinel = b'{"schema_version":"market_selection_holdout_ledger_v1","consulted":{"keep":"me"}}\n'
+    v2_sentinel = b'{"schema_version":"market_selection_holdout_ledger_v2","consulted":{"keep":"me"}}\n'
+    (out / ms.LEGACY_HOLDOUT_LEDGER_FILENAME).write_bytes(v1_sentinel)
+    (out / ms.PREVIOUS_HOLDOUT_LEDGER_FILENAME).write_bytes(v2_sentinel)
+    artifact = ms.evaluate_market_selection(
+        db_path, output_dir=out, now=FIXED_NOW, bootstrap_samples=80, seed=430, n_bins=10, persist=False
+    )
+    assert artifact["holdout_consulted"] is False
+    assert artifact["summary"]["persist"] is False
+    assert (out / ms.LEGACY_HOLDOUT_LEDGER_FILENAME).read_bytes() == v1_sentinel
+    assert (out / ms.PREVIOUS_HOLDOUT_LEDGER_FILENAME).read_bytes() == v2_sentinel
+    assert not (out / "latest.json").exists()
+    assert not (out / "runs").exists()
+    assert not (out / ms.HOLDOUT_LEDGER_FILENAME).exists()
+    assert not (out / ms.PROMOTION_REGISTRY_FILENAME).exists()
+
+
+def test_i2_shared_split_legacy_consumption_recovery_and_indeterminate_block(tmp_path):
+    db_path, info = _fixture_db(tmp_path / "i2")
+    art = _evaluate(db_path, tmp_path / "i2" / "eval")
+    tc = art["time_cuts"]
+    assert tc["split_method"] == "shared_chronological_match_day_blocks_60_20_20"
+    assert tc["shared_split_days"]["train"] and tc["shared_split_days"]["val"] and tc["shared_split_days"]["holdout"]
+    for market in ms.MARKETS:
+        entry = art["markets"][market]
+        assert entry["time_cuts"]["train"]["days"] == tc["shared_split_days"]["train"]
+        assert entry["time_cuts"]["val"]["days"] == tc["shared_split_days"]["val"]
+        assert entry["time_cuts"]["holdout"]["days"] == tc["shared_split_days"]["holdout"]
+        assert entry["non_m0_contrasts"]["time_cuts"]["train"]["days"] == tc["shared_split_days"]["train"]
+        assert entry["non_m0_contrasts"]["time_cuts"]["val"]["days"] == tc["shared_split_days"]["val"]
+        assert entry["non_m0_contrasts"]["time_cuts"]["holdout"]["days"] == tc["shared_split_days"]["holdout"]
+        assert entry["non_m0_contrasts"]["split_method"] == "shared_chronological_match_day_blocks_60_20_20"
+
+    # Recover v1/v2 consumptions when artifacts expose split dates; never modify ledgers.
+    legacy_out = tmp_path / "i2" / "legacy"
+    (legacy_out / "runs").mkdir(parents=True)
+    legacy_out.mkdir(parents=True, exist_ok=True)
+    def _legacy_artifact(policy_version, window_key, rows_digest, holdout_days):
+        return {
+            "artifact_schema_version": "market_selection_artifact_v2",
+            "run_id": f"legacy-{policy_version}",
+            "policy": {"policy_version": policy_version},
+            "identity": {"served_model_fingerprint": info["fp"]},
+            "markets": {
+                MARKET: {
+                    "time_cuts": {"holdout": {"days": holdout_days}},
+                    "holdout_state": {"window_key": window_key, "rows_digest": rows_digest, "consulted": True},
+                }
+            },
+            "summary": {"markets": []},
+        }
+    (legacy_out / "runs" / "legacy-v1.json").write_text(json.dumps(_legacy_artifact(
+        "market_selection_policy_v1", "v1-window-key", "v1-rows", ["2026-12-16", "2026-12-17"]
+    )), encoding="utf-8")
+    (legacy_out / "runs" / "legacy-v2.json").write_text(json.dumps(_legacy_artifact(
+        "market_selection_policy_v2", "v2-window-key", "v2-rows", ["2026-12-18", "2026-12-19"]
+    )), encoding="utf-8")
+    v1_text = json.dumps({"schema_version": "market_selection_holdout_ledger_v1", "consulted": {
+        "v1-window-key": {"consulted_at": "2026-12-10T00:00:00+00:00", "rows_digest": "v1-rows"}
+    }}, sort_keys=True)
+    v2_text = json.dumps({"schema_version": "market_selection_holdout_ledger_v2", "consulted": {
+        "v2-window-key": {"consulted_at": "2026-12-11T00:00:00+00:00", "rows_digest": "v2-rows"}
+    }}, sort_keys=True)
+    (legacy_out / ms.LEGACY_HOLDOUT_LEDGER_FILENAME).write_text(v1_text, encoding="utf-8")
+    (legacy_out / ms.PREVIOUS_HOLDOUT_LEDGER_FILENAME).write_text(v2_text, encoding="utf-8")
+    recovery = ms.recover_holdout_consumptions(legacy_out)
+    assert recovery["total_consumptions"] == 2
+    assert recovery["recovered_count"] == 2
+    assert recovery["indeterminate_count"] == 0
+    assert recovery["consumed_dates"] == ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"]
+    assert set(recovery["ledgers"]["v1"]["present"] is True for _ in [0]) and recovery["ledgers"]["v1"]["status"] == "read_ok"
+    assert recovery["ledgers"]["v2"]["status"] == "read_ok"
+    # Evaluation inherits consumptions but writes nothing to v1/v2 and is still blocked.
+    evaluated = _evaluate(db_path, legacy_out)
+    assert (legacy_out / ms.LEGACY_HOLDOUT_LEDGER_FILENAME).read_text(encoding="utf-8") == v1_text
+    assert (legacy_out / ms.PREVIOUS_HOLDOUT_LEDGER_FILENAME).read_text(encoding="utf-8") == v2_text
+    assert not (legacy_out / ms.HOLDOUT_LEDGER_FILENAME).exists()
+    prior = evaluated["summary"]["prior_holdout_consultations"]
+    assert prior["recovered_consumptions"] == 2
+    assert prior["indeterminate_consumptions"] == 0
+    assert prior["consumed_dates"] == recovery["consumed_dates"]
+    # A confirmatory window overlapping consumed dates is blocked; changing
+    # candidate/policy/predictor or adding new days does not clear it.
+    overlapping_default = ms.confirmatory_window_status(
+        window_start_day="2026-12-17", window_end_day="2026-12-19", recovery=recovery,
+    )
+    overlapping_changed = ms.confirmatory_window_status(
+        window_start_day="2026-12-17", window_end_day="2026-12-19", recovery=recovery,
+        policy_version="other_policy", candidate_id="platt", predictor_fingerprint="otherfp",
+    )
+    assert overlapping_default["status"] == "blocked" and overlapping_default["operational"] is False
+    assert "ventana_se_solapa_con_fechas_consumidas" in overlapping_default["blocked_reasons"]
+    assert overlapping_changed["window_key_independent_of_candidate_and_predictor"] == overlapping_default["window_key_independent_of_candidate_and_predictor"]
+    assert "ventana_se_solapa_con_fechas_consumidas" in overlapping_changed["blocked_reasons"]
+    # Adding future dataset days never grows/clears the consumed window.
+    protocol_more_days = ms.build_confirmatory_protocol(
+        legacy_out, window_start_day="2026-12-17", window_end_day="2026-12-19",
+        dataset_days=["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19", "2026-12-25"],
+    )
+    assert protocol_more_days["status"] == "blocked" and protocol_more_days["window_frozen"] is False
+    assert protocol_more_days["window"]["start_day"] == "2026-12-17"
+    assert protocol_more_days["window"]["end_day"] == "2026-12-19"
+    assert "ventana_se_solapa_con_fechas_consumidas" in protocol_more_days["blocked_reasons"]
+    assert protocol_more_days["dataset_days_outside_window_never_added"] is True
+
+    # Undated hash-only ledger entry is INDETERMINATE, not zero consultations, and blocks.
+    ind_out = tmp_path / "i2" / "indeterminate"
+    ind_out.mkdir(parents=True)
+    (ind_out / ms.PREVIOUS_HOLDOUT_LEDGER_FILENAME).write_text(json.dumps({
+        "schema_version": "market_selection_holdout_ledger_v2",
+        "consulted": {"hash-only-without-artifact": {"consulted_at": "2026-12-12T00:00:00+00:00"}},
+    }), encoding="utf-8")
+    rec_ind = ms.recover_holdout_consumptions(ind_out)
+    assert rec_ind["recovered_count"] == 0
+    assert rec_ind["indeterminate_count"] == 1
+    assert rec_ind["has_indeterminate"] is True
+    assert "consumo_holdout_indeterminado_presente" in rec_ind["blocking_reasons"]
+    status_ind = ms.confirmatory_window_status(
+        window_start_day="2026-12-25", window_end_day="2026-12-26", recovery=rec_ind,
+    )
+    assert status_ind["status"] == "blocked"
+    assert any("indeterminado" in reason for reason in status_ind["blocked_reasons"])
+
+
+def test_i3_archived_result_identity_covers_complete_procedure(tmp_path):
+    base = dict(
+        policy_version="p", policy_definition_sha256="p" * 64, evaluator_code_sha256="e" * 64,
+        served_model_fingerprint="f" * 64, effective_config_sha256="c" * 64, market=MARKET,
+        candidate_id="platt", calibrator_parameters={"a": 0.1, "b": 1.1},
+        train_rows_digest="t" * 64, validation_rows_digest="v" * 64, holdout_rows_digest="h" * 64,
+        seed=430, bootstrap_samples=1000, n_bins=10,
+    )
+    baseline = ms.archived_result_identity(**base)["procedure_identity_sha256"]
+    changes = {
+        "policy_version": "p2", "policy_definition_sha256": "q" * 64,
+        "evaluator_code_sha256": "r" * 64, "served_model_fingerprint": "g" * 64,
+        "effective_config_sha256": "d" * 64, "market": "player_rebounds",
+        "candidate_id": "poisson", "calibrator_parameters": {"a": 0.2, "b": 1.1},
+        "train_rows_digest": "u" * 64, "validation_rows_digest": "w" * 64,
+        "holdout_rows_digest": "i" * 64, "seed": 431, "bootstrap_samples": 2000, "n_bins": 20,
+    }
+    for key, value in changes.items():
+        changed = dict(base)
+        changed[key] = value
+        assert ms.archived_result_identity(**changed)["procedure_identity_sha256"] != baseline, key
+
+    db_normal, _ = _fixture_db(tmp_path / "i3n")
+    db_flip, _ = _fixture_db(tmp_path / "i3f", holdout_mode="flip")
+    a = _evaluate(db_normal, tmp_path / "i3n" / "eval")
+    b = _evaluate(db_flip, tmp_path / "i3f" / "eval")
+    ident = a["identity"]
+    assert ident["evaluator_code_sha256"] == ident["evaluation_code_sha256"] == ms.evaluation_code_sha256()
+    assert ident["predictive_runtime"]["served_model_fingerprint"] == ident["served_model_fingerprint"]
+    assert ident["predictive_runtime"]["effective_config_sha256"]
+    assert ident["dataset_digest"]
+    ma, mb = a["markets"][MARKET], b["markets"][MARKET]
+    assert ma["procedure_identity"]["procedure_identity_sha256"] != mb["procedure_identity"]["procedure_identity_sha256"]
+    assert ma["procedure_identity"]["holdout_rows_digest"] != mb["procedure_identity"]["holdout_rows_digest"]
+    assert ma["procedure_identity"]["validation_rows_digest"] == mb["procedure_identity"]["validation_rows_digest"]
+    assert ma["validation"]["candidates"] == mb["validation"]["candidates"]
+
+
+def test_i3b_fingerprint_exclusions_reported_and_runtime_root_verified(tmp_path):
+    db_path, info = _fixture_db(tmp_path / "i3b")
+    other_fp = "b" * 64
+    conn = sqlite3.connect(str(db_path))
+    try:
+        row = conn.execute(
+            "SELECT * FROM predictions WHERE market='player_points' ORDER BY issued_at, id LIMIT 1"
+        ).fetchone()
+        columns = [d[0] for d in conn.execute("SELECT * FROM predictions LIMIT 0").description]
+        values = dict(zip(columns, row))
+        new_id = "other-fp-row-1"
+        values.update({
+            "id": new_id, "model_fingerprint": other_fp, "outcome_key": "other-fp-outcome-key",
+            "player_key": "other fingerprint player", "side": "under",
+        })
+        placeholders = ",".join("?" for _ in columns)
+        conn.execute(
+            f"INSERT INTO predictions ({','.join(columns)}) VALUES ({placeholders})",
+            [values[c] for c in columns],
+        )
+        set_row = conn.execute("SELECT set_id, population, row_type, policy FROM lineage_provenance_sets LIMIT 1").fetchone()
+        conn.execute(
+            "INSERT OR IGNORE INTO lineage_provenance (row_type, row_id, population, set_id, policy, registered_at) "
+            "VALUES ('prediction', ?, ?, ?, ?, ?)",
+            (new_id, set_row[1], set_row[0], set_row[3], _iso(FIXED_NOW)),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    art = _evaluate(db_path, tmp_path / "i3b" / "eval")
+    ex = art["summary"]["fingerprint_exclusions"]
+    assert ex["rows"] == 1
+    assert ex["by_fingerprint"][other_fp] == 1
+    assert ex["by_market"]["player_points"]["rows"] == 1
+    assert art["markets"][MARKET]["coverage"]["fingerprint_excluded_rows"] == 1
+    assert art["markets"][MARKET]["coverage"]["fingerprint_exclusions"]["by_fingerprint"][other_fp] == 1
+
+    # Runtime-root bootstrap loads config/models/utils from a verified root and
+    # records it as the predictive runtime identity.
+    import shutil
+    import subprocess
+    import sys
+    root = tmp_path / "runtime_root"
+    root.mkdir()
+    checkout = Path(__file__).resolve().parents[1]
+    shutil.copy2(checkout / "config.py", root / "config.py")
+    for folder in ("models", "collectors", "utils", "storage"):
+        shutil.copytree(checkout / folder, root / folder)
+    with open(root / "models" / "hybrid_engine.py", "a", encoding="utf-8") as handle:
+        handle.write("\n# runtime-root-identity-test-marker\n")
+    code = (
+        "import json, sys\n"
+        f"sys.path.insert(0, {str(checkout)!r})\n"
+        f"sys.argv = ['market_selection.py', '--runtime-root', {str(root)!r}]\n"
+        "from tools import market_selection as ms\n"
+        "print(json.dumps({'fp': ms.model_fingerprint(), 'runtime': ms.predictive_runtime_identity()}))\n"
+    )
+    proc = subprocess.run([sys.executable, "-c", code], cwd=str(root), capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    payload = json.loads(proc.stdout.strip().splitlines()[-1])
+    assert payload["runtime"]["runtime_root_verified"] is True
+    assert Path(payload["runtime"]["config_root"]).resolve() == root.resolve()
+    assert payload["runtime"]["served_model_fingerprint"] == payload["fp"]
+    from utils.model_identity import model_fingerprint as checkout_fp
+    assert payload["fp"] != checkout_fp()
+
+
+def test_i4_api_uses_consistent_copy_not_live_db(tmp_path, monkeypatch):
+    db_path, _ = _fixture_db(tmp_path / "i4")
+    database = Database(str(db_path))
+    app = FastAPI()
+    def verify_token(request: Request):
+        if request.headers.get("x-api-token") != "test-secret":
+            raise HTTPException(status_code=401, detail="Unauthorized")
+    research_routes.register_research_routes(
+        app, lambda: database, verify_token, threading.Lock(), lambda *a, **k: {"ok": True}
+    )
+    calls = []
+    original = research_routes.evaluate_market_selection
+    def wrapped(db_arg, **kwargs):
+        calls.append((Path(db_arg).resolve(), dict(kwargs.get("copy_metadata") or {})))
+        return original(db_arg, **kwargs)
+    monkeypatch.setattr(research_routes, "evaluate_market_selection", wrapped)
+    with TestClient(app) as client:
+        response = client.post("/api/analytics/market-selection/run", headers={"X-API-Token": "test-secret"})
+        assert response.status_code == 202
+    assert len(calls) == 1
+    evaluated_path, copy_meta = calls[0]
+    assert evaluated_path != db_path.resolve()
+    assert evaluated_path.parent == (tmp_path / "i4" / "market_evaluations" / "copies").resolve()
+    assert evaluated_path.exists()
+    assert copy_meta["kind"] == "sqlite3_backup_api_consistent_copy"
+    assert copy_meta["sqlite_backup_api"] is True
+    assert copy_meta["integrity_check"] == "ok"
+    assert copy_meta["sha256"]
+    assert (evaluated_path.with_suffix(".metadata.json")).exists()
+
+
+def test_i5_holdout_performance_never_computed(tmp_path, monkeypatch):
+    db_path, info = _fixture_db(tmp_path / "i5")
+    holdout_days = set(info["holdout_days"])
+    calls = {"projection": 0, "paired": 0, "platt": 0}
+    original_projection = ms.projection_metrics
+    original_paired = ms.paired_loss_differences
+    original_platt = ms.fit_platt_calibrator
+    def checked_projection(rows, *a, **k):
+        assert not any(str(r.get("match_day")) in holdout_days for r in rows)
+        calls["projection"] += 1
+        return original_projection(rows, *a, **k)
+    def checked_paired(rows, *a, **k):
+        assert not any(str(r.get("match_day")) in holdout_days for r in rows)
+        calls["paired"] += 1
+        return original_paired(rows, *a, **k)
+    def checked_platt(rows, *a, **k):
+        assert not any(str(r.get("match_day")) in holdout_days for r in rows)
+        calls["platt"] += 1
+        return original_platt(rows, *a, **k)
+    monkeypatch.setattr(ms, "projection_metrics", checked_projection)
+    monkeypatch.setattr(ms, "paired_loss_differences", checked_paired)
+    monkeypatch.setattr(ms, "fit_platt_calibrator", checked_platt)
+    assert ms._holdout_performance_guard() is False
+    art = _evaluate(db_path, tmp_path / "i5" / "eval")
+    assert calls["projection"] > 0 and calls["paired"] > 0 and calls["platt"] > 0
+    market = art["markets"][MARKET]
+    assert "holdout" not in (market.get("metrics") or {})
+    assert market["projection_metrics"]["holdout"] == {
+        "status": "withheld", "metrics_computed": False,
+        "reason": "holdout_performance_disabled_phase19_closure_b",
+    }
+    assert market["holdout"]["performance_metrics_computed"] is False
+    assert market["holdout"]["paired"] is None
+    assert market["holdout_state"]["consulted"] is False
+    assert art["holdout_consulted"] is False
+    assert art["holdout_performance_computed"] is False
+
+
+def test_i6_confirmation_disabled_and_exploratory_labels(tmp_path):
+    db_path, _ = _fixture_db(tmp_path / "i6")
+    art = _evaluate(db_path, tmp_path / "i6" / "eval")
+    assert ms.CONFIRMATORY_EVALUATION_ENABLED is False
+    assert ms.HOLDOUT_PERFORMANCE_ENABLED is False
+    assert ms.CONFIRMATORY_SUFFICIENCY_SIMULATION_AVAILABLE is False
+    assert art["comparison_label"] == "exploratorio"
+    assert art["policy"]["policy_version"] == "market_selection_policy_v3"
+    assert art["policy"]["comparison_label"] == "exploratorio"
+    assert art["policy"]["confirmatory_protocol"]["status_in_this_block"] == "blocked"
+    assert art["policy"]["sufficiency_simulation_requirements"]["integration_point"] == "CONFIRMATORY_SUFFICIENCY_SIMULATION_AVAILABLE"
+    reqs = " ".join(art["policy"]["sufficiency_simulation_requirements"]["required_checks"]).lower()
+    for keyword in ("clusters", "dependencia", "cobertura", "error tipo i", "sensibilidad por jornada", "2 a 10"):
+        assert keyword in reqs
+    protocol = art["summary"]["confirmatory_protocol"]
+    assert protocol["status"] == "blocked"
+    assert protocol["operational"] is False and protocol["started"] is False
+    assert protocol["window_frozen"] is False
+    assert "simulacion_suficiencia_no_disponible" in protocol["blocked_reasons"]
+    assert "rebaseline_explicito_no_realizado" in protocol["blocked_reasons"]
+    assert "activacion_explicita_trial_no_realizada" in protocol["blocked_reasons"]
+    for market in ms.MARKETS:
+        entry = art["markets"][market]
+        assert entry["decision"]["status"] not in (
+            "candidato_confirmado_evaluacion_reservada_elegible_promocion",
+            "candidato_superior_validacion_pendiente_confirmacion",
+        )
+        assert entry["decision"]["comparison_label"] == "exploratorio"
+        assert entry["decision"]["promotion_eligible"] is False
+        assert entry["holdout"]["confirmation"]["confirmed"] is False
+        assert entry["holdout"]["confirmation"]["status"] == "disabled"
+        assert entry["holdout_state"]["consulted"] is False
+        assert entry["validation"]["comparison_label"] == "exploratorio"
+    assert art["promotion_ready_markets"] == []
+    out = tmp_path / "i6" / "eval"
+    assert not (out / ms.HOLDOUT_LEDGER_FILENAME).exists()
+    assert not (out / ms.PROMOTION_REGISTRY_FILENAME).exists()
+
+
+def test_i7_non_m0_reports_with_and_without_one_sided_rows(tmp_path):
+    db_path, _ = _fixture_db(tmp_path / "i7", one_sided_under=True)
+    art = _evaluate(db_path, tmp_path / "i7" / "eval")
+    nm = art["markets"][MARKET]["non_m0_contrasts"]
+    assert nm["comparison_label"] == "exploratorio"
+    assert nm["holdout_consulted"] is False and nm["holdout_performance_computed"] is False
+    assert nm["counts"]["validation_one_sided_rows"] == 4
+    assert nm["counts"]["validation_without_one_sided_rows"] == 4
+    for name in ("served_vs_platt", "served_vs_current_stat", "raw_poisson_vs_current_stat"):
+        block_all = nm["contrasts"][name]
+        block_excl = nm["contrasts_excluding_one_sided"][name]
+        assert block_all["comparison_label"] == "exploratorio"
+        assert block_excl["comparison_label"] == "exploratorio"
+        assert block_all["market_style_filter"] == "all"
+        assert block_excl["market_style_filter"] == "excluding_one_sided"
+        assert block_all["paired_n"] == 8
+        assert block_excl["paired_n"] == 4
+    assert "one_sided" in nm["one_sided_sensitivity_note"]
+    assert "observacional" in art["policy"]["unilateral_anchor_policy"]
+
+
+def test_i8_target_population_metadata_documents_scope_and_proposal():
+    policy = ms.selection_policy()
+    target = policy["target_population"]
+    assert target["evaluated_table"] == "predictions"
+    assert "prediction_observations" in target["not_evaluated"]
+    assert "selección" in target["selection_bias"].lower() or "seleccion" in target["selection_bias"].lower()
+    proposal = target["observations_proposal"]
+    assert proposal["status"] == "proposed_not_implemented"
+    steps = " ".join(proposal["steps"]).lower()
+    assert "observation_lineage" in steps and "deduplicar" in steps and "validación temporal" in steps
+
+
+def test_i9_build_observations_merges_audit_and_pick_with_provenance_and_conflicts():
+    from storage.predictions import build_observations
+    issued = "2026-12-18T15:00:00+00:00"
+    def audit(player, line, **overrides):
+        rec = {
+            "match_key": "BOS_vs_LAL_2026-12-18", "player": player, "market_code": "player_points",
+            "side": "over", "line": line, "odds": 1.9, "bookmaker": "BetPlay",
+            "reason": "edge_within_noise", "tier": "B", "raw_probability": 0.6,
+            "calibrated_probability": 0.64, "stats_prob_pct": 60.0, "prob_pct": 64.0,
+            "projection": 20.0, "identity_status": "verified",
+        }
+        rec.update(overrides)
+        return rec
+    def pick(player, line, **overrides):
+        rec = {
+            "match_key": "BOS_vs_LAL_2026-12-18", "player": player, "market_code": "player_points",
+            "side": "over", "line": line, "odds": 1.9, "bookmaker": "BetPlay",
+            "tier": "B", "stats_prob_pct": 60.0, "model_probability": 0.65,
+            "market_probability": 0.52, "push_probability": 0.0, "std": 4.0, "stat_weight": 0.2,
+            "needs_review": True, "market_style": "two_way", "signal_status": "REVIEW_BLOCKED",
+            "bettable": False,
+        }
+        rec.update(overrides)
+        return rec
+    analysis = {
+        "input_rejections": [{
+            "match_key": "BOS_vs_LAL_2026-12-18", "player": "Pre Infer", "market_code": "player_points",
+            "side": "under", "line": 15.5, "reject_reason": "availability_not_submitted",
+        }],
+        "candidate_audit": [
+            audit("Merge No Conflict", 20.5),
+            audit("Merge With Conflict", 21.5, tier="C"),
+            audit("Incomplete Computed", 22.5, raw_probability=None, calibrated_probability=None,
+                  stats_prob_pct=None, prob_pct=None, reason="below_threshold"),
+        ],
+        "tier_a": [], "tier_c": [],
+        "tier_b": [
+            pick("Merge No Conflict", 20.5),
+            pick("Merge With Conflict", 21.5, tier="B"),
+        ],
+    }
+    built = build_observations(analysis, issued, "f" * 64, data_snapshot_id=7, experiment_id=None)
+    by_player = {obs["player"]: obs for obs in built}
+    assert set(by_player) == {"Pre Infer", "Merge No Conflict", "Merge With Conflict", "Incomplete Computed"}
+    # Merge without conflict: union of fields and per-field source recorded.
+    no_conflict = by_player["Merge No Conflict"]
+    payload = json.loads(no_conflict["payload_json"])
+    assert payload["std"] == 4.0 and payload["stat_weight"] == 0.2
+    assert payload["push_probability"] == 0.0 and payload["market_probability"] == 0.52
+    assert payload["raw_probability"] == 0.6 and payload["calibrated_probability"] == 0.64
+    assert payload["projection"] == 20.0
+    assert payload["field_sources"]["std"] == "tier_b"
+    assert payload["field_sources"]["raw_probability"] == "candidate_audit"
+    assert payload["field_sources_all"]["std"] == ["tier_b"]
+    assert "std" not in payload["field_conflicts"]
+    assert payload["probability_status"] == "computed_complete"
+    assert payload["inference_stage"] == "post_inference_observation"
+    assert no_conflict["raw_probability"] == pytest.approx(0.6)
+    assert no_conflict["calibrated_probability"] == pytest.approx(0.64)
+    # Merge with conflict: both values preserved and explicit criterion marked.
+    conflict = by_player["Merge With Conflict"]
+    cpayload = json.loads(conflict["payload_json"])
+    assert cpayload["tier"] == "B"  # pick wins explicit priority
+    assert cpayload["field_conflicts"]["tier"]["values_by_source"]["candidate_audit"] == "C"
+    assert cpayload["field_conflicts"]["tier"]["values_by_source"]["tier_b"] == "B"
+    assert cpayload["field_conflicts"]["tier"]["chosen_source"] == "tier_b"
+    assert "source_priority" in cpayload["field_conflicts"]["tier"]["criterion"]
+    assert cpayload["field_conflicts"]["reject_reason"]["values_by_source"]["candidate_audit"] == "edge_within_noise"
+    assert conflict["reject_reason"] == "needs_review"
+    # Pre-inference rejection legitimately lacks probabilities (not marked incomplete computed).
+    pre = by_player["Pre Infer"]
+    ppayload = json.loads(pre["payload_json"])
+    assert ppayload["probability_status"] == "legitimately_absent_pre_inference"
+    assert ppayload["inference_stage"] == "pre_inference_rejection"
+    assert pre["raw_probability"] is None and pre["calibrated_probability"] is None
+    assert ppayload["field_sources"]["reject_reason"] == "input_rejections"
+    assert "std" not in ppayload
+    # Post-inference computed observation with missing probabilities is distinguished.
+    incomplete = by_player["Incomplete Computed"]
+    ipayload = json.loads(incomplete["payload_json"])
+    assert ipayload["inference_stage"] == "post_inference_observation"
+    assert ipayload["probability_status"] == "computed_incomplete"
+    assert incomplete["raw_probability"] is None and incomplete["calibrated_probability"] is None
+    assert "std" not in ipayload
+    # Deterministic/backward-compatible schema.
+    again = build_observations(analysis, issued, "f" * 64, data_snapshot_id=7, experiment_id=None)
+    assert [o["id"] for o in again] == [o["id"] for o in built]
+    for obs in built:
+        for key in ("id", "issued_at", "match_key", "player", "player_key", "market", "side",
+                    "line", "market_line", "odds", "bookmaker", "tier", "raw_probability",
+                    "calibrated_probability", "reject_reason", "data_snapshot_id",
+                    "model_fingerprint", "payload_json"):
+            assert key in obs
+
+
+def test_i10_policy_v3_hash_frozen_and_evaluator_keeps_model_fingerprint(tmp_path):
+    from utils.model_identity import model_fingerprint
+    before = model_fingerprint()
+    policy_hash = ms.policy_definition_sha256()
+    assert ms.POLICY_VERSION == "market_selection_policy_v3"
+    assert ms.ARTIFACT_SCHEMA_VERSION == "market_selection_artifact_v3"
+    assert ms.LEDGER_SCHEMA_VERSION == "market_selection_holdout_ledger_v3"
+    db_path, _ = _fixture_db(tmp_path / "i10")
+    art = _evaluate(db_path, tmp_path / "i10" / "eval")
+    assert art["identity"]["policy_definition_sha256"] == policy_hash
+    assert art["summary"]["policy_definition_sha256"] == policy_hash
+    assert model_fingerprint() == before
+    assert art["policy"]["confirmatory_protocol"]["enabled"] is False
+    assert art["summary"]["confirmatory_protocol"]["status"] == "blocked"

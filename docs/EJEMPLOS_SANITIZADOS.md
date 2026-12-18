@@ -121,15 +121,25 @@ Fragmento ilustrativo (sin datos reales ni rutas privadas):
 {
   "artifact_available": true,
   "artifact_matches_current_model": true,
-  "policy_version": "market_selection_policy_v2",
+  "policy_version": "market_selection_policy_v3",
   "summary": {
     "run_id": "ms-<run-id-local>",
     "generated_at_utc": "2026-12-18T00:00:00+00:00",
-    "policy_version": "market_selection_policy_v2",
+    "comparison_label": "exploratorio",
+    "policy_version": "market_selection_policy_v3",
+    "previous_policy_version": "market_selection_policy_v2",
     "legacy_policy_version": "market_selection_policy_v1",
     "served_model_fingerprint": "<fingerprint-vigente>",
+    "effective_config_sha256": "<sha-config-efectiva>",
     "evaluation_code_sha256": "<sha-evaluador>",
-    "policy_definition_sha256": "<sha-politica-v2>",
+    "policy_definition_sha256": "<sha-politica-v3>",
+    "confirmatory_protocol": {
+      "status": "blocked",
+      "operational": false,
+      "started": false
+    },
+    "holdout_consulted": false,
+    "holdout_performance_computed": false,
     "source_copy": {
       "kind": "sqlite3_backup_api_consistent_copy",
       "created_at_utc": "2026-12-18T00:00:00+00:00",
@@ -170,9 +180,12 @@ Fragmento ilustrativo (sin datos reales ni rutas privadas):
       }
     },
     "prior_holdout_consultations": {
-      "ledger_filename": "holdout_ledger_v2.json",
+      "ledger_filename": "holdout_ledger_v3.json",
       "previous_consulted_windows": 0,
-      "legacy_v1_ledger_preserved": true
+      "recovered_consumptions": 0,
+      "indeterminate_consumptions": 0,
+      "legacy_v1_ledger_preserved": true,
+      "legacy_v2_ledger_preserved": true
     },
     "decision_counts": { "evidencia_insuficiente": 8 },
     "markets": [
@@ -209,8 +222,9 @@ las métricas/metodología en detalles desplegables. Los artefactos completos se
 guardan localmente en `data/market_evaluations/` (ignorados por Git). Una
 evaluación con datos reales puede devolver `evidencia_insuficiente` en todos los
 mercados; en ese caso se conserva el modelo vigente y no se cambia ningún peso.
-El ejemplo usa `market_selection_policy_v2`; el artefacto v1 previo conserva su
-propio hash y no se sobrescribe.
+El ejemplo usa `market_selection_policy_v3` (exploratoria; holdout cerrado y
+protocolo confirmatorio bloqueado en este bloque). Los artefactos v1/v2 previos
+conservan su propio hash y no se sobrescriben.
 
 ## Pruebas locales de ejemplo
 

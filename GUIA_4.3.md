@@ -106,19 +106,23 @@ desplegables. El botón **Ejecutar evaluación** requiere el token local y solo
 guarda un artefacto local en `data/market_evaluations` (ignorado por Git); no
 modifica pesos, modelo servido, `active_weights`, trial, apuestas ni baseline.
 
-La política conservadora `market_selection_policy_v2` separa la comparación
-sin requisito M0 (calibración Platt sobre la probabilidad final emitida,
-vigente vs componente estadístico y distribuciones crudas vs componente
-estadístico, sobre oportunidades elegibles con resultado) de la comparación con
-M0 y de la decisión de promoción sobre la intersección con M0 válido de dos
-lados. Usa resultados R8 verificados, Brier pareado con bootstrap agrupado por
-partido, Log Loss/ECE como seguridad, un único challenger por mercado y una
-única consulta al holdout reservado con control de multiplicidad entre
-mercados; el ledger v2 es separado del v1. Si no hay resultados suficientes
-devuelve **Evidencia insuficiente** y conserva el modelo vigente; no inventa
-ganador ni tablas. Las líneas sintéticas `.5` del backtest no participan en la
-decisión. La cobertura muestra oportunidades canónicas, con/sin M0 válido,
-resolución R8, pendientes, causas, partidos y jornadas.
+La política congelada `market_selection_policy_v3` es **exploratoria de
+desarrollo** y separa la comparación sin requisito M0 (calibración Platt sobre
+la probabilidad final emitida, vigente vs componente estadístico y
+distribuciones crudas vs componente estadístico, sobre oportunidades elegibles
+con resultado) de la comparación con M0 sobre la intersección con M0 válido de
+dos lados. Usa una partición cronológica compartida, resultados R8 verificados,
+Brier pareado con bootstrap agrupado por partido, Log Loss/ECE como seguridad y
+un único challenger por mercado; reporta contrastes sin M0 con y sin filas
+unilaterales. El desempeño del holdout está cerrado en este bloque (no se
+calcula ni muestra ninguna métrica de holdout, no se consulta ni se escribe
+ledger) y no se produce confirmación ni propuesta: el protocolo confirmatorio
+queda preparado y bloqueado hasta una simulación de suficiencia, rebaseline y
+activación explícitos. Si no hay resultados suficientes devuelve **Evidencia
+insuficiente** y conserva el modelo vigente; no inventa ganador ni tablas. Las
+líneas sintéticas `.5` del backtest no participan en la decisión. La cobertura
+muestra oportunidades canónicas, con/sin M0 válido, resolución R8, pendientes,
+causas, partidos y jornadas.
 
 ### Comandos públicos de evaluación y reevaluación
 

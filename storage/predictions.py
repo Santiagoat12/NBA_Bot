@@ -72,14 +72,44 @@ def build_observations(
     *,
     include_relation_meta=False,
 ):
-    """Pure deterministic observation builder shared by emission, backfill and replay."""
+    """Pure deterministic observation builder shared by emission, backfill and replay.
+
+    When candidate_audit and a pick describe the same opportunity, both records
+    are merged (union of available fields) instead of silently discarding one:
+    field_sources records the canonical origin, field_conflicts preserves both
+    values when they disagree with an explicit priority criterion, and
+    probability_status/inference_stage distinguish pre-inference rejections
+    (legitimately without probabilities) from incomplete computed observations.
+    """
     if isinstance(issued, str):
         issued_dt = datetime.fromisoformat(issued.replace("Z", "+00:00"))
         if issued_dt.tzinfo is None:
             issued_dt = issued_dt.replace(tzinfo=timezone.utc)
         issued = issued_dt.astimezone(timezone.utc)
     analysis = analysis if isinstance(analysis, dict) else {}
-    observations = {}
+    contributions = {}
+
+    source_priority = {
+        "input_rejections": 0,
+        "candidate_audit": 1,
+        "tier_a": 2,
+        "tier_b": 2,
+        "tier_c": 2,
+    }
+    inference_fields = {
+        "projection", "base_projection", "std", "std_n", "stat_weight", "market_probability",
+        "push_probability", "push_prob_pct", "model_probability", "calibrated_probability",
+        "raw_probability", "raw_probability_legacy", "stats_probability", "stats_prob_pct",
+        "prob_pct", "est_prob_pct", "market_prob_pct", "ev_pct", "tier",
+    }
+
+    def _values_equal(left, right):
+        if isinstance(left, (int, float)) and isinstance(right, (int, float)) and not isinstance(left, bool) and not isinstance(right, bool):
+            try:
+                return abs(float(left) - float(right)) <= 1e-9
+            except (TypeError, ValueError):
+                return False
+        return left == right
 
     def add(record, reject_reason=None, fallback_player_key=None, source_kind=None, source_index=None):
         if not isinstance(record, dict):
@@ -95,68 +125,13 @@ def build_observations(
             or _first_present(record, "reject_reason", "observation_reason", "reason")
             or "observational"
         ).strip() or "observational"
-        calibrated = _probability_value(record.get("calibrated_probability"))
-        if calibrated is None:
-            calibrated = _probability_value(record.get("model_probability"))
-        if calibrated is None:
-            calibrated = _probability_value(
-                _first_present(record, "prob_pct", "est_prob_pct"), percent=True
-            )
-        raw = _probability_value(record.get("raw_probability"))
-        if raw is None:
-            raw = _probability_value(record.get("stats_probability"))
-        if raw is None:
-            raw = _probability_value(record.get("stats_prob_pct"), percent=True)
-        if raw is None:
-            raw = calibrated
-        if calibrated is None:
-            calibrated = raw
         dedupe_key = (match_key, player_key, market, str(side or ""), line)
-        if dedupe_key in observations:
-            return
-        payload = dict(record)
-        payload.setdefault("reject_reason", reason)
-        payload.setdefault("data_snapshot_id", data_snapshot_id)
-        obs_id = hashlib.sha256(json.dumps({
-            "issued_at": issued.isoformat(),
-            "match_key": match_key,
-            "player_key": player_key,
-            "market": market,
-            "side": side,
-            "line": line,
-            "reject_reason": reason,
-            "model_fingerprint": fingerprint,
-        }, sort_keys=True, default=str).encode()).hexdigest()
-        bookmaker = _first_present(record, "bookmaker")
-        if bookmaker is None and isinstance(record.get("best"), dict):
-            bookmaker = record["best"].get("book")
-        observation = {
-            "id": obs_id,
-            "issued_at": issued.isoformat(),
-            "match_key": match_key,
-            "player": player,
-            "player_key": player_key,
-            "market": market,
-            "side": side,
-            "line": line,
-            "market_line": line,
-            "odds": _finite_number(record.get("odds")),
-            "bookmaker": str(bookmaker) if bookmaker is not None else None,
-            "tier": record.get("tier"),
-            "raw_probability": raw,
-            "calibrated_probability": calibrated,
-            "reject_reason": reason,
-            "data_snapshot_id": data_snapshot_id,
-            "model_fingerprint": fingerprint,
-            "experiment_id": experiment_id,
-            "payload_json": json.dumps(payload, ensure_ascii=False, default=str),
-        }
-        if include_relation_meta:
-            observation["relation_meta"] = build_relation_metadata(
-                record, observation, analysis=analysis,
-                source_kind=source_kind, source_index=source_index,
-            )
-        observations[dedupe_key] = observation
+        contributions.setdefault(dedupe_key, []).append({
+            "record": record,
+            "source_kind": str(source_kind or "unknown"),
+            "source_index": int(source_index) if isinstance(source_index, int) else 0,
+            "derived_reason": reason,
+        })
 
     for idx, record in enumerate(analysis.get("input_rejections") or []):
         if not isinstance(record, dict):
@@ -198,8 +173,177 @@ def build_observations(
                 reason = "observational"
             if reason is not None:
                 add(pick, reject_reason=reason, source_kind=bucket, source_index=idx)
-    return list(observations.values())
 
+    observations = []
+    for dedupe_key, entries in contributions.items():
+        match_key, player_key, market, side_raw, line = dedupe_key
+        # Sort ascending by explicit source priority; last wins canonical values.
+        ordered = sorted(
+            entries,
+            key=lambda item: (source_priority.get(item["source_kind"], 1), item["source_index"]),
+        )
+        all_keys = []
+        for item in ordered:
+            for key in item["record"].keys():
+                if key not in all_keys:
+                    all_keys.append(key)
+        merged = {}
+        field_sources = {}
+        field_sources_all = {}
+        field_conflicts = {}
+        for key in all_keys:
+            present_entries = [item for item in ordered if item["record"].get(key) is not None]
+            if not present_entries:
+                continue
+            chosen_item = present_entries[-1]
+            chosen_value = chosen_item["record"].get(key)
+            merged[key] = chosen_value
+            field_sources[key] = chosen_item["source_kind"]
+            field_sources_all[key] = [item["source_kind"] for item in present_entries]
+            distinct = []
+            for item in present_entries:
+                value = item["record"].get(key)
+                if not any(_values_equal(value, existing) for existing in distinct):
+                    distinct.append(value)
+            if len(distinct) > 1:
+                values_by_source = {}
+                values_detail = []
+                for item in present_entries:
+                    value = item["record"].get(key)
+                    values_by_source[item["source_kind"]] = value
+                    values_detail.append({
+                        "source_kind": item["source_kind"],
+                        "source_index": item["source_index"],
+                        "value": value,
+                    })
+                field_conflicts[key] = {
+                    "values_by_source": values_by_source,
+                    "values": values_detail,
+                    "chosen_source": chosen_item["source_kind"],
+                    "chosen_value": chosen_value,
+                    "criterion": "source_priority_pick>candidate_audit>input_rejections (last index within same kind)",
+                }
+
+        canonical_entry = ordered[-1]
+        reason = canonical_entry["derived_reason"]
+        reason_values = {}
+        for item in ordered:
+            if item["derived_reason"] != reason:
+                reason_values[item["source_kind"]] = item["derived_reason"]
+        if reason_values:
+            reason_values[canonical_entry["source_kind"]] = reason
+            field_conflicts["reject_reason"] = {
+                "values_by_source": reason_values,
+                "chosen_source": canonical_entry["source_kind"],
+                "chosen_value": reason,
+                "criterion": "source_priority_pick>candidate_audit>input_rejections for derived reject_reason",
+            }
+        merged["reject_reason"] = reason
+        field_sources["reject_reason"] = canonical_entry["source_kind"]
+        field_sources_all["reject_reason"] = [item["source_kind"] for item in ordered]
+
+        # Preserve legacy probability parsing/fallbacks (backward compatible) while
+        # recording whether raw/calibrated values were genuinely present.
+        explicit_calibrated = _probability_value(merged.get("calibrated_probability"))
+        if explicit_calibrated is None:
+            explicit_calibrated = _probability_value(merged.get("model_probability"))
+        if explicit_calibrated is None:
+            explicit_calibrated = _probability_value(
+                _first_present(merged, "prob_pct", "est_prob_pct"), percent=True
+            )
+        explicit_raw = _probability_value(merged.get("raw_probability"))
+        if explicit_raw is None:
+            explicit_raw = _probability_value(merged.get("stats_probability"))
+        if explicit_raw is None:
+            explicit_raw = _probability_value(merged.get("stats_prob_pct"), percent=True)
+        calibrated = explicit_calibrated
+        raw = explicit_raw
+        if raw is None:
+            raw = calibrated
+        if calibrated is None:
+            calibrated = raw
+
+        has_inference_fields = any(
+            merged.get(key) is not None for key in inference_fields
+        )
+        only_pre_inference = all(item["source_kind"] == "input_rejections" for item in ordered)
+        inference_stage = (
+            "pre_inference_rejection"
+            if only_pre_inference and not has_inference_fields
+            else "post_inference_observation"
+        )
+        if inference_stage == "pre_inference_rejection" and explicit_raw is None and explicit_calibrated is None:
+            probability_status = "legitimately_absent_pre_inference"
+        elif explicit_raw is not None and explicit_calibrated is not None:
+            probability_status = "computed_complete"
+        elif has_inference_fields or not only_pre_inference:
+            probability_status = "computed_incomplete"
+        else:
+            probability_status = "legitimately_absent_pre_inference"
+
+        payload = dict(merged)
+        payload["reject_reason"] = reason
+        payload.setdefault("data_snapshot_id", data_snapshot_id)
+        payload["observation_contract"] = "observations_merge_v2"
+        payload["inference_stage"] = inference_stage
+        payload["probability_status"] = probability_status
+        payload["field_sources"] = field_sources
+        payload["field_sources_all"] = field_sources_all
+        payload["field_conflicts"] = field_conflicts
+        payload["contributing_sources"] = [
+            {
+                "source_kind": item["source_kind"],
+                "source_index": item["source_index"],
+                "derived_reason": item["derived_reason"],
+            }
+            for item in ordered
+        ]
+        obs_id = hashlib.sha256(json.dumps({
+            "issued_at": issued.isoformat(),
+            "match_key": match_key,
+            "player_key": player_key,
+            "market": market,
+            "side": side_raw,
+            "line": line,
+            "reject_reason": reason,
+            "model_fingerprint": fingerprint,
+        }, sort_keys=True, default=str).encode()).hexdigest()
+        player = str(merged.get("player") or canonical_entry["record"].get("player") or "")
+        line_value = _first_present(merged, "line", "market_line")
+        if line_value is None:
+            line_value = line
+        bookmaker = _first_present(merged, "bookmaker")
+        if bookmaker is None and isinstance(merged.get("best"), dict):
+            bookmaker = merged["best"].get("book")
+        observation = {
+            "id": obs_id,
+            "issued_at": issued.isoformat(),
+            "match_key": match_key,
+            "player": player,
+            "player_key": player_key,
+            "market": market,
+            "side": side_raw,
+            "line": _finite_number(line_value),
+            "market_line": _finite_number(line_value),
+            "odds": _finite_number(merged.get("odds")),
+            "bookmaker": str(bookmaker) if bookmaker is not None else None,
+            "tier": merged.get("tier"),
+            "raw_probability": raw,
+            "calibrated_probability": calibrated,
+            "reject_reason": reason,
+            "data_snapshot_id": data_snapshot_id,
+            "model_fingerprint": fingerprint,
+            "experiment_id": experiment_id,
+            "payload_json": json.dumps(payload, ensure_ascii=False, default=str),
+        }
+        if include_relation_meta:
+            observation["relation_meta"] = build_relation_metadata(
+                canonical_entry["record"], observation, analysis=analysis,
+                source_kind=canonical_entry["source_kind"],
+                source_index=canonical_entry["source_index"],
+            )
+        observations.append(observation)
+    return observations
 
 class PredictionStore:
     def _init_prediction_schema(self, conn):

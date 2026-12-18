@@ -23,10 +23,12 @@ activo**.
   fingerprint. No hay conclusiones de superioridad predictiva ni de
   rentabilidad.
 - El laboratorio de selección por mercado está en la política congelada
-  `market_selection_policy_v2`; la evaluación real de Fase 19 sobre la copia
-  consistente de staging devolvió `evidencia_insuficiente` en los 8 mercados
-  (0 resultados R8 confirmados) y no consultó holdout. El modelo servido no se
-  modificó.
+  `market_selection_policy_v3` (comparación **exploratoria** de desarrollo):
+  la evaluación real de Fase 19 sobre la copia consistente de staging devolvió
+  `evidencia_insuficiente` en los 8 mercados (0 resultados R8 confirmados); el
+  desempeño del holdout está cerrado en este bloque, no se consultó ni mostró
+  ninguna métrica de holdout y el protocolo confirmatorio queda preparado y
+  bloqueado. El modelo servido no se modificó en esa evaluación.
 - El código, los endpoints y las herramientas de este repositorio se pueden
   instalar y probar desde un clon limpio con SQLite temporal; la base de
   staging, la instalación histórica, `.env` reales, evidencia cruda y registros
@@ -310,13 +312,14 @@ banner ni se convierten en texto tranquilizador.
   simplificados y líneas sintéticas `.5`, sin mezcla ni ajustes de partido. En
   Puntos su candidato `current` coincidía con `normal` al usar la misma función
   truncada; la UI nueva ya no lo presenta como el modelo servido.
-- **Laboratorio Fase 19 (`tools/market_selection.py`, política v2)**: evalúa
-  `predictions.p_model` emitido, alternativas reconstruidas solo desde payload
-  congelado y M0 sobre oportunidades canónicas con líneas/cuotas reales,
-  linaje pre-emisión y resultados R8 verificados. No usa líneas sintéticas en
-  decisiones ni cambia pesos, modelo servido, `active_weights`, trial o
-  baseline. Ver detalle y límites en
-  [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md).
+- **Laboratorio Fase 19 (`tools/market_selection.py`, política v3 exploratoria)**:
+  evalúa `predictions.p_model` emitido, alternativas reconstruidas solo desde
+  payload congelado y M0 sobre oportunidades canónicas con líneas/cuotas reales,
+  linaje pre-emisión y resultados R8 verificados, solo sobre desarrollo
+  (train/validación). No calcula ni muestra desempeño del holdout en este
+  bloque, no confirma candidatos, no usa líneas sintéticas en decisiones ni
+  cambia pesos, modelo servido, `active_weights`, trial o baseline. Ver detalle
+  y límites en [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md).
 
 ## Selección estadística automatizada por mercado (Fase 19)
 
@@ -327,43 +330,53 @@ de mercado M0 de dos lados) sobre oportunidades canónicas emitidas con
 líneas/cuotas reales, linaje pre-emisión y resultados R8 verificados. No exige
 que el usuario elija distribución o pesos.
 
-- La política vigente `market_selection_policy_v2` (sustituye a v1, cuyo
-  artefacto y hash se conservan) separa dos contrastes con la misma población
-  para todos sus participantes: (a) sin requisito M0 sobre oportunidades
-  canónicas elegibles con resultado (calibración Platt sobre `p_model`,
-  vigente vs componente estadístico y distribuciones crudas vs componente
-  estadístico) y (b) con M0 sobre la intersección con M0 válido de dos lados
-  (referencia M0 y challengers de distribución mezclados con `stat_weight`
-  congelado). Es conservadora y está congelada antes del holdout: split
-  cronológico train/validación/holdout, Brier pareado como métrica primaria con
-  bootstrap agrupado por partido, Log Loss/ECE como seguridad, un único
-  challenger por mercado y Bonferroni entre los 8 mercados en el holdout. El
-  holdout se consulta una vez y queda registrado en un ledger v2 separado
-  (`holdout_ledger_v2.json`; el ledger v1 no se sobrescribe); si no hay
-  resultados R8 suficientes se responde `evidencia_insuficiente` y se conserva
-  el modelo vigente.
+- La política vigente `market_selection_policy_v3` (sustituye a v2 y v1, cuyos
+  hashes/artefactos se conservan) es **exploratoria de desarrollo** y está
+  congelada antes de cualquier consulta del holdout. Separa dos contrastes con
+  la misma población para todos sus participantes: (a) sin requisito M0 sobre
+  oportunidades canónicas elegibles con resultado (calibración Platt sobre
+  `p_model`, vigente vs componente estadístico y distribuciones crudas vs
+  componente estadístico) y (b) con M0 sobre la intersección con M0 válido de
+  dos lados (referencia M0 y challengers de distribución mezclados con
+  `stat_weight` congelado). Usa una única partición cronológica compartida
+  60/20/20 entre mercados y poblaciones, Brier pareado como métrica primaria con
+  bootstrap agrupado por partido, Log Loss/ECE como seguridad y un único
+  challenger por mercado. Los contrastes sin M0 se reportan con todas las filas
+  y excluyendo unilaterales (`market_style=one_sided`). El holdout está cerrado
+  en este bloque: no se calcula ni muestra ninguna métrica de desempeño del
+  holdout (ni `projection_metrics`), no se consulta ni escribe ledger y no se
+  produce confirmación; el protocolo de ventana confirmatoria queda preparado y
+  BLOQUEADO hasta una simulación de suficiencia, rebaseline y activación
+  explícitos. Los consumos v1/v2 se recuperan en solo lectura o se marcan
+  indeterminados (y bloquean); si no hay resultados R8 suficientes se responde
+  `evidencia_insuficiente` y se conserva el modelo vigente.
 - Las decisiones posibles por mercado son: conservar el vigente, candidato
-  superior en validación pendiente de confirmación, candidato confirmado en
-  evaluación reservada elegible para promoción, evidencia insuficiente o
-  comparación inválida por calidad/linaje. Una confirmación solo registra una
-  propuesta local separada: no cambia pesos, modelo servido, `active_weights`,
-  trial, apuestas ni baseline.
-- El evaluador abre la base en solo lectura y la ejecución real debe hacerse
-  sobre una copia consistente creada con la API de backup de SQLite. El
-  fingerprint del modelo servido y el SHA del evaluador se registran por
-  separado; la evaluación no modifica `models/`, `collectors/`, `utils/` ni
-  `config.py` y no altera exclusiones de fingerprint.
+  superior en validación **exploratorio** (sin confirmación ni promoción),
+  evidencia insuficiente o comparación inválida por calidad/linaje. No se crea
+  propuesta de promoción en este bloque. Toda comparación se etiqueta
+  `exploratorio`; el laboratorio evalúa `predictions` ya emitidas (señales
+  seleccionadas), no el funnel completo de observaciones.
+- El evaluador abre la base en solo lectura y la API crea una copia consistente
+  con la API de backup de SQLite (con `copy_metadata`) antes de evaluar; nunca
+  evalúa la DB operativa viva. El artefacto registra por separado identidad del
+  evaluador, identidad del runtime predictivo (fingerprint y hash de
+  configuración efectiva) y digest del dataset; `--runtime-root` permite
+  evaluar emisiones antiguas con la configuración/modelos que las produjeron.
+  Las filas de otro fingerprint se reportan como excluidas por fingerprint (con
+  conteo y fingerprint de origen), no como ausencia de datos. La evaluación no
+  modifica `models/`, `collectors/`, `utils/` ni `config.py` y no altera
+  exclusiones de fingerprint.
 - En la copia consistente de Fase 19 (staging, 2026-12-18) la cobertura fue:
   1.515 filas crudas del fingerprint vigente, 404 oportunidades canónicas,
   45 con M0 válido de dos lados, 359 sin M0 válido, 0 resultados R8
   confirmados, 404 pendientes (45 con M0), 1 jornada y los 12 partidos
   distintos del día; los 8 mercados devolvieron `evidencia_insuficiente` y no
-  se consultó holdout. v2 conserva la misma decisión y añade la tabla cruzada
-  resolución×M0 y los contrastes sin M0 separados. Se documenta como hallazgo
-  de motor servido (sin corregirlo en esta actualización) que `_stat_weight`
-  aplica un tope efectivo de 0.25 que deja sin efecto práctico parte de
-  `MARKET_STAT_WEIGHTS`/`MAX_STAT_WEIGHT`; cualquier corrección aislada
-  requerirá fingerprint, trial y evaluación propios.
+  se consultó holdout. v3 conserva la decisión y añade la tabla cruzada
+  resolución×M0, los contrastes sin M0 separados y la sensibilidad unilateral.
+  Se documenta como hallazgo de motor servido (sin corregirlo en esta
+  actualización) que `_stat_weight` aplica un tope efectivo de 0.25 que deja sin
+  efecto práctico parte de `MARKET_STAT_WEIGHTS`/`MAX_STAT_WEIGHT`; cualquier
+  corrección aislada requerirá fingerprint, trial y evaluación propios.
 - El wrapper `tools/run_diagnostic_reevaluation.py` resuelve solo la población
   diagnóstica seleccionada, persiste resultados/evidencia seleccionados de
   forma idempotente (sin liquidar apuestas ni tocar trial/modelo), crea una
@@ -377,7 +390,9 @@ Desde la raíz de un clon con su `.env` local configurado:
 
 ```bash
 # Evaluador read-only sobre una copia consistente existente.
-# Solo escribe artefactos locales (runs/latest/ledger local si corresponde).
+# Escribe solo artefactos locales (runs/latest); v3 no escribe ledger/propuestas.
+# --no-write permite inspección sin escribir nada. --runtime-root es opcional
+# al arrancar para evaluar emisiones de otro runtime/fingerprint verificado.
 python tools/market_selection.py \
   --db data/mi_copia_consistente.sqlite \
   --output-dir data/market_evaluations \
