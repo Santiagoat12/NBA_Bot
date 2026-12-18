@@ -94,6 +94,9 @@ POSITION_SENSITIVITY: Dict[str, Dict[str, float]] = {
 
 _TIER_ORDER = {"A": 0, "B": 1, "C": 2}
 _STATUS_ORDER = {"BETTABLE": 0, "PAPER_SIGNAL": 1, "REVIEW_BLOCKED": 2}
+PAYLOAD_CONTRACT_VERSION = "payload_contract_v2"
+ONE_SIDED_ANCHOR_KIND = "observational_implied_no_margin"
+TWO_WAY_ANCHOR_KIND = "power_no_vig_two_way"
 
 
 def implied_prob(odds: float) -> float:
@@ -893,6 +896,11 @@ def evaluate_player_props(
                 vigs.append(max(0.0, implied_prob(ov_f) + implied_prob(un_f) - 1.0))
 
         one_sided = False
+        raw_implied_over = float(np.mean(over_implied)) if over_implied else None
+        raw_implied_under = float(np.mean(under_implied)) if under_implied else None
+        # config.ONE_SIDED_MARGIN is currently inert: it only initialized the
+        # avg_vig fallback when there were no paired books, and that branch is
+        # overwritten to 0.0 below. Kept untouched for config compatibility.
         avg_vig = float(np.mean(vigs)) if vigs else config.ONE_SIDED_MARGIN
         if not novig_overs:
             if not config.ALLOW_ONE_SIDED_PROPS or not (over_implied or under_implied):
@@ -902,8 +910,11 @@ def evaluate_player_props(
             one_sided = True
             if over_implied:
                 raw_implied = float(np.mean(over_implied))
-                # Sin precio contrario no se conoce el margen real: se aplica un
-                # margen conservador fijo en lugar de usar la implicita cruda.
+                # Sin precio contrario no se conoce el margen real: se conserva
+                # la implícita cruda acotada como ancla OBSERVACIONAL (sin margen
+                # inventado y sin aplicar ONE_SIDED_MARGIN * 0.5). Su probabilidad
+                # y EV son diagnósticos condicionados a esa ancla, no una
+                # probabilidad justa. No cambiar este cálculo en Fase 19.
                 p_mkt_over = max(
                     0.03,
                     min(0.95, raw_implied),
@@ -1140,12 +1151,32 @@ def evaluate_player_props(
             p_final = blend_log_odds(p_stat, p_mkt, w_eff)
             ev = (1.0 - p_push) * ((p_final * odds) - 1.0)
             tier = classify_tier(p_final, odds, ev)
+            anchor_kind = ONE_SIDED_ANCHOR_KIND if one_sided else TWO_WAY_ANCHOR_KIND
+            raw_market_implied = raw_implied_over if side_code == "over" else raw_implied_under
+            payload_contract_fields = {
+                "payload_contract_version": PAYLOAD_CONTRACT_VERSION,
+                "anchor_kind": anchor_kind,
+                "raw_market_implied_probability": raw_market_implied,
+                "raw_market_implied_prob_pct": (
+                    round(float(raw_market_implied) * 100.0, 2) if raw_market_implied is not None else None
+                ),
+                "p_stat_over_full_precision": float(p_stat_over),
+                "p_stat_under_full_precision": float(p_stat_under),
+                "p_market_over_full_precision": float(p_mkt_over),
+                "p_market_under_full_precision": float(p_mkt_under),
+                "w_base_full_precision": float(w_stat_base),
+                "w_eff_full_precision": float(w_eff),
+                "push_probability_full_precision": float(p_push),
+                "projection_full_precision": float(proj),
+                "std_full_precision": float(std),
+                "n_books": int(n_books),
+            }
             audit=funnel.candidate(dict(match_key=mkey,player=sample_e["player"],market=stat_key,
                 line=line,line_label=line_label,side=side_code,odds=round(odds,3),bookmaker=best["book"],
                 projection=round(proj,2),prob_pct=round(p_final*100,1),
                 raw_probability=round(float(p_stat),6),calibrated_probability=round(float(p_final),6),
                 stats_prob_pct=round(float(p_stat)*100,1),market_prob_pct=round(float(p_mkt)*100,1),
-                ev_pct=round(ev*100,2),
+                ev_pct=round(ev*100,2),**payload_contract_fields,
                 recent_form=form,rotation_review=rotation["needs_review"],
                 rotation_advisory=rotation.get("advisory_note") or "",
                 rotation_reason=rotation["reason"],reason="below_threshold" if not tier else "evaluating",
@@ -1264,6 +1295,7 @@ def evaluate_player_props(
                     "avg_vig": avg_vig,
                     "w_stat": w_eff,
                     "w_stat_base": w_stat_base,
+                    "payload_contract_fields": payload_contract_fields,
                     "market_gap_pp": round(mkt_gap * 100.0, 1),
                     "adverse_selection_risk": adv_risk,
                     "return_from_injury": rfi["flagged"],
@@ -1367,11 +1399,17 @@ def evaluate_player_props(
         )
         min_bankroll_needed = int(math.ceil(config.MIN_STAKE_COP / kelly_pct)) if kelly_pct > 1e-6 else 0
 
-        if needs_review and config.BLOCK_NEEDS_REVIEW_STAKE:
+        if cand.get("one_sided") or (needs_review and config.BLOCK_NEEDS_REVIEW_STAKE):
+            # A one-sided signal is NEVER executable in the engine, regardless
+            # of BLOCK_NEEDS_REVIEW_STAKE: its market anchor is observational
+            # (raw implied without a known margin). Manual user registration in
+            # api/server.py (risk_override / no linked prediction) is untouched.
             stake = 0
             bettable = False
             signal_status = "REVIEW_BLOCKED"
-            gstate["risk_reason"] = gstate["risk_reason"] or "needs_review"
+            gstate["risk_reason"] = gstate["risk_reason"] or (
+                "one_sided_market" if cand.get("one_sided") else "needs_review"
+            )
         else:
             stake = kelly_stake_cop(
                 cand["p_final"],
@@ -1482,6 +1520,12 @@ def evaluate_player_props(
                 "devig_method": "unpaired_implied_anchor" if cand["one_sided"] else "power",
                 "market_vig_pct": round(cand["avg_vig"] * 100, 2),
                 "one_sided_margin": 0.0,
+                **cand["payload_contract_fields"],
+                "anchor_note": (
+                    "observational_implied_no_margin: la implícita cruda acotada es un ancla sin margen conocido; "
+                    "probabilidad y EV son diagnósticos condicionados a esa ancla, no probabilidades justas"
+                    if cand["one_sided"] else "power_no_vig_two_way: M0 Power sin margen de dos lados"
+                ),
                 "odds": round(odds, 3),
                 "implied_prob_pct": round(implied_prob(odds) * 100, 1),
                 "market_prob_pct": round(cand["p_mkt"] * 100, 1),
