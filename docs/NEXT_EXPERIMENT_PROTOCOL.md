@@ -1,5 +1,9 @@
 # Protocolo preregistrado — próximo experimento prospectivo
 
+> **Nota de publicación:** las referencias a `docs/evidence/...` son evidencia
+> local de auditoría no incluida en el repositorio; no son requisito para
+> instalar, ejecutar ni probar la aplicación publicada.
+
 Estado: **propuesta no iniciada**. No activa `active_weights`, no cambia pesos,
 no modifica el experimento vigente ni la política de recomendaciones. Se
 redacta antes de observar resultados y sirve como especificación separada para

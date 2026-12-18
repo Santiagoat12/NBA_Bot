@@ -1,8 +1,10 @@
 # NBA Quant Bot 4.3
 
 Aplicación local y experimental para analizar mercados NBA, revisar señales con
-incertidumbre explícita, registrar apuestas manuales y evaluar resultados con una
-prueba prospectiva congelada de 14 días.
+incertidumbre explícita, registrar apuestas manuales y verificar resultados con
+fuentes independientes. Incluye un protocolo de prueba prospectiva congelada de
+14 días para uso futuro; **en el estado actual no hay un experimento prospectivo
+activo**.
 
 > **Estado experimental.** Esta versión no demuestra ventaja contra las casas ni
 > promete rentabilidad. El registro y la liquidación local son herramientas de
@@ -10,74 +12,207 @@ prueba prospectiva congelada de 14 días.
 > premios y no mueven dinero. Las decisiones y los pagos dependen de la casa y de
 > la verificación oficial del operador.
 
-## Contenido del repositorio
+## Estado actual del proyecto
 
-- API y dashboard local en FastAPI (`api/`), con tema oscuro, tipografía local
-  Plus Jakarta Sans y estados accesibles que no dependen solo del color.
-- Motor estadístico y de validación (`models/`), con distribución por mercado,
-  bootstrap del margen, contracción por error estándar, tiers y auditoría de
-  calibración.
-- Recolección de cuotas y resultados (`collectors/`), disponibilidad por evento
-  (R7) y confirmación final independiente con acuerdo NBA/ESPN (R8).
-- Persistencia SQLite transaccional e idempotente (`storage/`) con snapshots
-  inmutables, linaje, baseline congelado y archivo del trial legacy.
-- Herramientas administrativas de solo lectura o ejecución explícita (`tools/`):
-  preflight, replay offline, congelación de baseline, reporte prospectivo y
-  migraciones de linaje.
-- Pruebas Python, pruebas puras de lógica JavaScript y E2E de navegador con Edge
-  headless (`tests/`).
-- Documentación de método, protocolo, preflight y tipografía (`docs/`).
-- `.env.example` con nombres y valores de ejemplo **sin credenciales reales**.
+- La aplicación está en versión **4.3.0 experimental**; no se creó un tag de
+  release nuevo para esta actualización de documentación y consolidación del
+  repositorio.
+- El trial de staging usado durante el desarrollo está `closed` /
+  `not_activated` (`experiment_id=null`); no se activó, no se ejecutó
+  rebaseline y el baseline 1874 permanece incompatible por cambio de
+  fingerprint. No hay conclusiones de superioridad predictiva ni de
+  rentabilidad.
+- El laboratorio de selección por mercado está en la política congelada
+  `market_selection_policy_v2`; la evaluación real de Fase 19 sobre la copia
+  consistente de staging devolvió `evidencia_insuficiente` en los 8 mercados
+  (0 resultados R8 confirmados) y no consultó holdout. El modelo servido no se
+  modificó.
+- El código, los endpoints y las herramientas de este repositorio se pueden
+  instalar y probar desde un clon limpio con SQLite temporal; la base de
+  staging, la instalación histórica, `.env` reales, evidencia cruda y registros
+  personales no forman parte del repositorio.
+- Se documenta un tope efectivo de 0.25 en `_stat_weight` del motor servido
+  (ver [docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md)); queda
+  documentado como hallazgo y no se corrigió ni activó en esta actualización.
 
-No se publican en este repositorio `.env` reales, bases SQLite, logs, evidencia
-cruda de staging, exportaciones de conversaciones ni registros personales de
-apuestas. Esos artefactos son locales y están excluidos por `.gitignore`.
+## Contenido y estructura del repositorio
 
-## Instalación local
+- `api/`: API FastAPI (`api/server.py`), rutas de investigación/laboratorio
+  (`api/research_routes.py`) y dashboard web en `api/static/` (HTML, JS, CSS,
+  iconos y fuente local Plus Jakarta Sans con su licencia OFL).
+- `models/`: motor estadístico y de validación: proyección por minutos/tasa,
+  distribuciones por mercado, ingeniería híbrida de ajustes, rotación, equipos,
+  calibración, backtest walk-forward, auditoría y política de trial.
+- `collectors/`: adquisición y verificación de cuotas, estadísticas NBA,
+  lesiones/disponibilidad, calendario, resultados NBA/ESPN, seguimiento live
+  provisional y servicio de resolución de resultados.
+- `storage/`: persistencia SQLite transaccional e idempotente, snapshots
+  inmutables, linaje de predicciones/observaciones, invalidaciones auditables,
+  baseline, trial, seguimiento live local y confirmación R8 con evidencia
+  append-only.
+- `tools/`: utilidades administrativas y offline: preflight de solo lectura,
+  replay determinista, evaluación de selección por mercado, reevaluación
+  diagnóstica, congelación de baseline, reporte prospectivo, migraciones y
+  sondas de solo lectura.
+- `utils/`: identidad del modelo y fingerprint, alcance de jornada, política de
+  disponibilidad R7, identidad de jugadores/equipos, deduplicación de ofertas,
+  privacidad y utilidades de red.
+- `bot/`: cliente opcional de Telegram que consume la API local; no envía
+  apuestas.
+- `tests/`: pruebas Python, pruebas puras de lógica JavaScript, E2E de
+  navegador con Edge headless y fixtures públicos/sintéticos.
+- `docs/`: documentación de método, ficha del modelo servido, selección por
+  mercado, reevaluación diagnóstica, protocolo, preflight, tipografía,
+  ejemplos sanitizados y auditorías históricas.
+- `run_all.py`, `requirements.txt`, `requirements-dev.txt`,
+  `requirements.lock`, `pytest.ini` y `.env.example`.
 
-Requiere Python 3.11 o posterior (probado con Python 3.12.3).
+No se publican `.env` reales, bases SQLite/WAL/SHM, logs, evidencia cruda de
+staging, copias consistentes de evaluación, ledgers privados, respaldos,
+exportaciones de conversaciones ni registros personales de apuestas.
+
+## Arquitectura y flujo de datos
+
+1. **Adquisición**: los colectores obtienen cuotas de casas locales y
+   referencias opcionales, estadísticas/game logs NBA, lesiones y reporte
+   oficial de disponibilidad, calendario y B2B. El refresco acota la jornada
+   (`today`/`tomorrow` en `TIMEZONE`) y conserva el payload crudo antes de
+   normalizar.
+2. **Elegibilidad**: `utils/availability_policy.py` aplica R7
+   (`availability_both_teams_submitted_v1`): un equipo sin reporte oficial
+   presentado no se considera saludable y el evento se excluye con motivo
+   explícito. `storage/analysis_inputs.py` prepara el input exacto de inferencia
+   con deduplicación de ofertas e identidad verificada; los rechazos se
+   conservan como observaciones auditables.
+3. **Inferencia**: `models/hybrid_engine.py` y `models/quant_v4.py` proyectan
+   minutos y tasa, aplican rotación/lesiones, rival/pace/defensa/localía,
+   blowout, B2B, regreso de lesión y selección adversa; `models/distributions.py`
+   calcula `p_stat` por mercado y la mezcla log-odds con el mercado Power
+   no-vig usando `w_eff`. La probabilidad final condicional a no-push se guarda
+   como `predictions.p_model`; la UI muestra `est_prob_pct` (un decimal), la
+   estadística cruda y la de mercado.
+4. **Persistencia y linaje**: `storage/predictions.py` guarda en la misma
+   operación predicciones, observaciones aceptadas/rechazadas, snapshots
+   inmutables, manifiesto de ejecución, referencias de linaje y relaciones de
+   oferta/identidad/disponibilidad. `storage/settlement.py` confirma resultados
+   R8 solo con acuerdo independiente NBA (`stats.nba.com` V3) y ESPN; la
+   evidencia normalizada y cruda es append-only. `storage/trial.py` y
+   `storage/baseline.py` gobiernan el trial y la compatibilidad de baseline.
+5. **Presentación y seguimiento**: el dashboard y la API exponen picks,
+   observabilidad, trial, salud de fuentes y seguimiento local de apuestas
+   registradas. El seguimiento live del navegador es provisional; la
+   confirmación final y la liquidación local son procesos separados.
+6. **Evaluación**: `tools/market_selection.py` evalúa el modelo vigente y
+   alternativas sobre oportunidades congeladas; `tools/replay_analysis.py`
+   verifica reproducibilidad offline; `tools/trial_preflight.py` audita el
+   preflight en solo lectura; `tools/run_diagnostic_reevaluation.py` prepara
+   resultados diagnósticos seleccionados, copia consistente, evaluación e
+   informe.
+
+Consulte la ficha detallada del modelo y la política enlazadas al final de este
+documento para fórmulas, archivos y funciones exactas.
+
+## Requisitos
+
+- **Python 3.11 o posterior** (probado con Python 3.12.3).
+- Dependencias Python fijadas en `requirements.txt` (FastAPI, Uvicorn,
+  numpy, scipy, pandas vía `nba_api`, curl_cffi, httpx, pydantic,
+  python-dotenv, requests, python-telegram-bot, pypdf). Para pruebas:
+  `requirements-dev.txt` añade `pytest==9.2.0`.
+- **Node.js y Microsoft Edge headless** solo para las pruebas E2E de navegador
+  existentes (orientadas a Windows en el entorno de verificación); las pruebas
+  puras de lógica JS solo requieren Node.js. La aplicación en sí no requiere
+  Node.js ni Edge.
+- Acceso a proveedores externos (casas locales, NBA, ESPN, Telegram opcional)
+  solo cuando se ejecuta un refresco real o se consultan resultados; las
+  pruebas y la instalación limpia usan SQLite temporal y proveedores simulados
+  y no necesitan credenciales reales.
+- No se requiere la instalación histórica ni la base de staging para instalar,
+  ejecutar o probar este repositorio.
+
+## Instalación limpia
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
 pip install -r requirements.txt
-# Para ejecutar la suite de pruebas, instala también la dependencia de desarrollo:
+# Solo para ejecutar la suite de pruebas:
 pip install -r requirements-dev.txt
 cp .env.example .env
 ```
 
-Edita `.env` solo en tu máquina. No lo subas al repositorio ni compartas su
-contenido. El archivo de ejemplo usa valores vacíos o de relleno para
-`API_TOKEN`, `ODDS_API_KEY` y las variables de Telegram; debes definir tu propio
-`API_TOKEN` antes de usar rutas POST o exponer la API fuera de `127.0.0.1`.
+Edita `.env` únicamente en tu máquina; nunca lo publiques. `.env.example`
+contiene únicamente placeholders/vacíos para secretos y valores seguros de
+ejemplo para una exploración local diagnóstico (`AUTO_REFRESH=false`,
+`ENABLE_AUTO_SETTLEMENT=false`, `ENABLE_CLOSING_SCHEDULER=false`). Define tu
+propio `API_TOKEN` antes de usar rutas POST o exponer la API fuera de
+`127.0.0.1`.
 
-Arranque local solo API:
+Para una instalación o prueba aislada, usa un entorno virtual propio y un
+directorio temporal para `DB_PATH`/datos. No copies `.env`, bases SQLite ni
+respaldos de otro entorno. No hay ningún archivo privado necesario para
+instalar, arrancar la API o ejecutar las pruebas públicas; las pruebas que
+usan una copia privada del baseline se omiten explícitamente cuando esa copia
+no existe (ver “Verificación y pruebas”).
+
+## Configuración mediante variables de entorno
+
+`config.py` lee `.env` y variables de entorno; `.env.example` es la referencia
+saneada de nombres y valores de ejemplo. Las variables secretas son
+`API_TOKEN`, `ODDS_API_KEY`, `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID`; nunca
+se imprimen ni se guardan en logs/capturas/repositorio.
+
+- **Acceso/API**: `API_TOKEN` (obligatorio para rutas privadas/POST),
+  `ALLOWED_HOSTS`, `API_HOST`, `API_PORT`, `API_BASE_URL`.
+- **Persistencia**: `DB_PATH` (SQLite local; por defecto
+  `data/nba_quant_v3.sqlite`), `STATS_TTL_HOURS`, `POSITIONS_TTL_DAYS`,
+  `ODDS_HISTORY_DAYS`, `SNAPSHOT_RETENTION_DAYS`, `PICKS_MAX_AGE_MIN`.
+- **Schedulers/operación**: `AUTO_REFRESH`, `REFRESH_INTERVAL_MIN`,
+  `ENABLE_AUTO_SETTLEMENT`, `SETTLEMENT_POLL_SECONDS`,
+  `ENABLE_CLOSING_SCHEDULER`, `CLOSING_LOOKAHEAD_MIN`,
+  `CLOSING_POLL_SECONDS`, `ENABLE_GAME_PICKS`, `ENABLE_TRACKING_STATS`,
+  `TIMEZONE`. En `.env.example` los tres schedulers quedan en `false`; el
+  valor por defecto del código si faltan variables es `true` para
+  `AUTO_REFRESH`, `ENABLE_AUTO_SETTLEMENT` y `ENABLE_CLOSING_SCHEDULER`, por lo
+  que conviene revisar `.env` antes de ejecutar en local.
+- **Riesgo/registro local**: `INITIAL_BANKROLL_COP`, `MAX_STAKE_PCT`,
+  `MIN_STAKE_COP`, `MAX_DAILY_EXPOSURE_PCT`, `MAX_PLAYER_EXPOSURE_PCT`,
+  `MAX_MARKET_EXPOSURE_PCT`, `MAX_PARLAY_ODDS`, `KELLY_A/B/C`,
+  `BLOCK_NEEDS_REVIEW_STAKE`, `BET_ODDS_MAX_DEVIATION`.
+- **Seguimiento live provisional**: `LIVE_TRACKING_ENABLED`,
+  `LIVE_POLL_SECONDS`, `LIVE_CACHE_SECONDS`, `LIVE_STALE_SECONDS`,
+  `LIVE_SCOREBOARD_CACHE_SECONDS`, `LIVE_BACKOFF_BASE_SECONDS`,
+  `LIVE_BACKOFF_MAX_SECONDS`, `LIVE_PROVIDER_TIMEOUT_SECONDS`,
+  `LIVE_PREGAME_WINDOW_MINUTES`, `LIVE_FINAL_REFRESH_SECONDS`.
+- **Modelo/estadística**: `BOOTSTRAP_SAMPLES`, `BOOTSTRAP_SEED`,
+  `MIN_GAME_LOGS`, `GAME_LOGS_LAST_N`; los hiperparámetros estadísticos
+  principales (`K_EDGE`, `EV_SHRINKAGE_Z`, `STD_SHRINK_K`,
+  `MARKET_STAT_WEIGHTS`, topes de ajuste, etc.) son constantes fijas de
+  `config.py` para evitar ajuste manual/p-hacking. Modificar código o
+  configuración efectiva cambia el fingerprint del modelo y puede invalidar el
+  baseline; no se rebaselinea automáticamente.
+- **Scrapers/Odds API**: `SCRAPER_*`, `KAMBI_*`, `ALLOW_ONE_SIDED_PROPS`,
+  `BETANO_MIN_EVENTS`, `DEBUG_HTML_DIR`, `ODDS_API_*`,
+  `QUOTE_MAX_AGE_MIN`.
+- **Telegram opcional**: `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` válidos;
+  sin ambos, `run_all.py` inicia solo la API.
+
+## Arranque local
 
 ```bash
 python run_all.py --api-only
 ```
 
-Abre <http://127.0.0.1:8000>. El primer inicio crea el estado local de la prueba
-y lo conserva al reiniciar; no activa un experimento prospectivo por sí solo.
-Para Telegram, añade `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` válidos y ejecuta
-`python run_all.py`.
+Abre <http://127.0.0.1:8000>. El primer inicio crea/inicializa la base SQLite en
+`DB_PATH` y el estado local de la prueba; reiniciar la API no activa ni reinicia
+un experimento. Para Telegram opcional, configura token/chat válidos y ejecuta
+`python run_all.py` sin `--api-only`; el bot es un cliente de la API local.
 
-La base SQLite se crea en `DB_PATH` (por defecto `data/nba_quant_v3.sqlite`).
-Para una prueba aislada, usa un directorio temporal y un `DB_PATH` propio. La
-API se detiene con `Ctrl+C`.
-
-### Configuración y seguridad
-
-- `config.py` lee `.env` del directorio de trabajo. Las variables secretas son
-  `API_TOKEN`, `ODDS_API_KEY`, `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID`.
-- Las rutas privadas exigen `X-API-Token` o `Authorization: Bearer`; sin token
-  responden `401`. No publiques la API en una interfaz pública sin token.
-- En modo diagnóstico conviene `AUTO_REFRESH=false`,
-  `ENABLE_AUTO_SETTLEMENT=false` y `ENABLE_CLOSING_SCHEDULER=false`; el
-  refresco y el cierre automático no envían apuestas.
-- `ALLOWED_HOSTS` limita los hosts aceptados por `TrustedHostMiddleware`.
-- `TIMEZONE` define la jornada local usada por el alcance de análisis (por
-  ejemplo `America/Bogota`).
+Logs locales en `logs/` (ignorados por Git). La API se detiene con `Ctrl+C`.
+En modo diagnóstico se recomienda mantener los schedulers en `false` y revisar
+la salud de fuentes en el dashboard; un snapshot público caduca según
+`PICKS_MAX_AGE_MIN` (30 minutos por defecto) y se muestra como obsoleto hasta
+actualizar.
 
 ## Cómo leer las señales
 
@@ -103,15 +238,15 @@ El dashboard separa cuatro dimensiones de filtro que no deben confundirse:
    garantía ni una probabilidad de acierto.
 
 Los controles muestran contadores del tipo “Mostrando X de Y señales de la
-jornada”, los conteos por Tier corresponden a la población filtrada (o se
-identifican como totales) y “Mostrar más” pagina sobre la población filtrada.
-Los filtros, la agrupación y el orden se conservan al refrescar o recargar.
+jornada”, los conteos por Tier corresponden a la población filtrada y “Mostrar
+más” pagina sobre la población filtrada. Los filtros, la agrupación y el orden
+se conservan al refrescar o recargar.
 
 ### Definiciones clave
 
-- **Probabilidad estimada**: probabilidad del modelo para la selección, antes
-  de la cuota. **Cuota** es el precio decimal de la casa. **Mercado** es la
-  probabilidad implícita del precio.
+- **Probabilidad estimada**: probabilidad del modelo para la selección,
+  condicional a no-push, antes de la cuota. **Cuota** es el precio decimal de la
+  casa. **Mercado** es la probabilidad implícita del precio.
 - **EV (valor esperado)**: `EV = (1 - p_push) * (p_final * cuota - 1)`,
   expresado como porcentaje sobre lo apostado. **EV*** es el EV contraído por
   incertidumbre: `max(0, EV - 0.50 * SE)`. No es una ganancia garantizada.
@@ -141,7 +276,7 @@ Los filtros, la agrupación y el orden se conservan al refrescar o recargar.
   resultado.
 
 Las definiciones completas y las advertencias están en la ayuda desplegable del
-dashboard y en [GUIA_4.3.md](GUIA_4.3.md) y
+dashboard, [GUIA_4.3.md](GUIA_4.3.md) y
 [docs/EJEMPLOS_SANITIZADOS.md](docs/EJEMPLOS_SANITIZADOS.md).
 
 ### Banner de estado y modo diagnóstico
@@ -156,20 +291,42 @@ preflight, el fingerprint, el baseline (incluida la incompatibilidad por
 o linaje se muestran por separado en alertas propias, no se ocultan dentro del
 banner ni se convierten en texto tranquilizador.
 
+## Modelo servido frente a laboratorios
+
+- **Modelo servido**: `models/hybrid_engine.py` + `models/quant_v4.py` +
+  `models/distributions.py` producen la probabilidad final condicional a
+  no-push que se guarda como `predictions.p_model` al emitir. No existe
+  calibración post-hoc aplicada en producción; `calibrated_probability` es un
+  campo histórico/diagnóstico. La ficha completa (minutos, tasa, dispersión,
+  familias, fórmula log-odds con M0, ajustes deportivos, disponibilidad R7,
+  push, interfaz y tope `_stat_weight=0.25`) está en
+  [docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md).
+- **Backtest (`models/backtest.py`)**: walk-forward point-in-time sobre game
+  logs cacheados con líneas sintéticas `.5`, sin cuotas reales ni mezcla de
+  mercado; sirve para diagnóstico histórico de proyección/distribución, no
+  prueba superioridad frente al mercado ni rentabilidad.
+- **Laboratorio antiguo (`models/model_lab.py`, `/api/analytics/model-lab`)**:
+  marcado `deprecated_approximation=true`; evaluaba `p_over` sobre snapshots
+  simplificados y líneas sintéticas `.5`, sin mezcla ni ajustes de partido. En
+  Puntos su candidato `current` coincidía con `normal` al usar la misma función
+  truncada; la UI nueva ya no lo presenta como el modelo servido.
+- **Laboratorio Fase 19 (`tools/market_selection.py`, política v2)**: evalúa
+  `predictions.p_model` emitido, alternativas reconstruidas solo desde payload
+  congelado y M0 sobre oportunidades canónicas con líneas/cuotas reales,
+  linaje pre-emisión y resultados R8 verificados. No usa líneas sintéticas en
+  decisiones ni cambia pesos, modelo servido, `active_weights`, trial o
+  baseline. Ver detalle y límites en
+  [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md).
+
 ## Selección estadística automatizada por mercado (Fase 19)
 
-El **Laboratorio de modelos** compara automáticamente, por cada mercado, el
-modelo vigente con alternativas sencillas (Poisson, Binomial negativa, Normal
-truncada, Gamma-Poisson, calibración Platt cuando hay datos suficientes y la
-referencia de mercado M0 de dos lados) sobre oportunidades canónicas emitidas
-con líneas/cuotas reales, linaje pre-emisión y resultados R8 verificados. No
-usa líneas sintéticas para decidir ni exige que el usuario elija distribución
-o pesos.
+El **Laboratorio de modelos** compara por mercado el modelo vigente con
+alternativas sencillas (Poisson, Binomial negativa, Normal truncada,
+Gamma-Poisson, calibración Platt cuando hay datos suficientes y la referencia
+de mercado M0 de dos lados) sobre oportunidades canónicas emitidas con
+líneas/cuotas reales, linaje pre-emisión y resultados R8 verificados. No exige
+que el usuario elija distribución o pesos.
 
-- La probabilidad vigente evaluada es `predictions.p_model` registrada al
-  emitir. El laboratorio antiguo basado en `model_lab` queda como aproximación
-  histórica (evaluaba `p_over` con líneas sintéticas `.5`, sin mezcla de
-  mercado) y la interfaz ya no lo presenta como si fuera el modelo servido.
 - La política vigente `market_selection_policy_v2` (sustituye a v1, cuyo
   artefacto y hash se conservan) separa dos contrastes con la misma población
   para todos sus participantes: (a) sin requisito M0 sobre oportunidades
@@ -203,25 +360,49 @@ o pesos.
   distintos del día; los 8 mercados devolvieron `evidencia_insuficiente` y no
   se consultó holdout. v2 conserva la misma decisión y añade la tabla cruzada
   resolución×M0 y los contrastes sin M0 separados. Se documenta como hallazgo
-  de motor servido (sin corregirlo en esta fase) que `_stat_weight` aplica un
-  tope efectivo de 0.25 que deja sin efecto práctico parte de
+  de motor servido (sin corregirlo en esta actualización) que `_stat_weight`
+  aplica un tope efectivo de 0.25 que deja sin efecto práctico parte de
   `MARKET_STAT_WEIGHTS`/`MAX_STAT_WEIGHT`; cualquier corrección aislada
   requerirá fingerprint, trial y evaluación propios.
-- La ficha del modelo servido y la preparación de resultados/reevaluación están
-  en [docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md) y
-  [docs/REVALUACION_DIAGNOSTICA.md](docs/REVALUACION_DIAGNOSTICA.md): el
-  wrapper `tools/run_diagnostic_reevaluation.py` resuelve sólo la población
-  diagnóstica seleccionada, crea una copia consistente nueva, evalúa sobre
-  ella y genera cobertura+informe, sin liquidar apuestas ni activar trial.
+- El wrapper `tools/run_diagnostic_reevaluation.py` resuelve solo la población
+  diagnóstica seleccionada, persiste resultados/evidencia seleccionados de
+  forma idempotente (sin liquidar apuestas ni tocar trial/modelo), crea una
+  copia consistente nueva, evalúa sobre ella y genera tabla de cobertura e
+  informe. Su contrato y el informe de la próxima reevaluación están en
+  [docs/REVALUACION_DIAGNOSTICA.md](docs/REVALUACION_DIAGNOSTICA.md).
 
-Metodología completa, definiciones, parámetros, artefactos y límites:
-[docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md). Comando local
-(escribiendo solo artefactos locales ignorados por Git):
+### Comandos públicos de evaluación y reevaluación
+
+Desde la raíz de un clon con su `.env` local configurado:
 
 ```bash
-python tools/market_selection.py --db data/nba_quant_v3.sqlite --output-dir data/market_evaluations
-python tools/run_diagnostic_reevaluation.py --db data/nba_quant_v3.sqlite --output-dir data/market_evaluations --population diagnostic --match-days YYYY-MM-DD
+# Evaluador read-only sobre una copia consistente existente.
+# Solo escribe artefactos locales (runs/latest/ledger local si corresponde).
+python tools/market_selection.py \
+  --db data/mi_copia_consistente.sqlite \
+  --output-dir data/market_evaluations \
+  --copy-metadata data/mi_copia_consistente.metadata.json \
+  --bootstrap-samples 1000 --seed 430
+
+# Reevaluación diagnóstica local: puede escribir resultados/evidencia de la
+# población diagnóstica seleccionada en la SQLite indicada y artefactos locales.
+# No liquida apuestas, no activa trial/schedulers, no modifica el modelo servido.
+python tools/run_diagnostic_reevaluation.py \
+  --db data/nba_quant_v3.sqlite \
+  --output-dir data/market_evaluations \
+  --population diagnostic \
+  --match-days YYYY-MM-DD
 ```
+
+Opciones útiles del wrapper: `--match-days` acepta una lista separada por comas
+u omitirse para todas las jornadas en la ventana de 30 días; `--runtime-root
+/ruta/a/un/runtime` es opcional y solo se usa si ejecutas el wrapper del
+checkout contra otro directorio de runtime aislado con su propio `.env`/código
+servido. Los informes quedan en `data/market_evaluations/reports/latest.md` y
+los artefactos completos son locales e ignorados por Git. Consulta
+[docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md) y
+[docs/REVALUACION_DIAGNOSTICA.md](docs/REVALUACION_DIAGNOSTICA.md) para
+definiciones, artefactos, escrituras autorizadas y límites.
 
 ## Prueba prospectiva, baseline y límites
 
@@ -230,7 +411,8 @@ python tools/run_diagnostic_reevaluation.py --db data/nba_quant_v3.sqlite --outp
   un comando administrativo explícito después de un preflight `READY` con
   proveedores verificados en vivo y baseline compatible. El trial de staging
   usado durante el desarrollo quedó `closed` / `not_activated`, con
-  `experiment_id=null`; no se rebaselineó el baseline congelado.
+  `experiment_id=null`; no hay experimento activo ni se rebaselineó el baseline
+  congelado.
 - **Fingerprint y baseline.** El fingerprint cubre `models/`, `collectors/`,
   `utils/` y variables efectivas de `config.py`. Cambiar el código o la
   configuración puede dejar el baseline incompatible; no se rebaselinea
@@ -257,6 +439,65 @@ python tools/run_diagnostic_reevaluation.py --db data/nba_quant_v3.sqlite --outp
   quedan ocultos y se muestra la alerta de snapshot caducado; los errores de
   fuente o linaje se muestran como diagnósticos separados. Un fallo de proveedor
   no se rellena con señales fabricadas.
+- **Defecto conocido documentado:** el cap efectivo `0.25` de `_stat_weight`
+  limita pesos base/`MAX_STAT_WEIGHT`; no se corrigió en esta actualización.
+  Los 889 registros diagnósticos de fingerprints anteriores tienen
+  comparabilidad indeterminada y no se reincorporan al análisis del vigente.
+
+## Seguimiento live provisional frente a resultados finales
+
+- **Live provisional (navegador):** `/api/bets/live` consulta ESPN de forma
+  provisional solo mientras la pestaña “Mis apuestas” está visible y
+  `document.hidden` es falso; el frontend usa polling con `setTimeout`
+  recursivo, caché/backoff en servidor y muestra estados como “En vivo”,
+  “Descanso” o “Final pendiente de confirmar”. Al ocultar/cambiar pestaña se
+  limpia el temporizador; no hay scheduler live de navegador. Estos datos
+  **no confirman R8, no liquidan apuestas y no se mezclan** con
+  `result_games`/`result_evidence`.
+- **Resultado final R8 (servidor):** `collectors/results.py` y
+  `storage/settlement.py` consultan NBA V3 y ESPN de forma independiente; solo
+  confirman cuando ambos acuerdan identidad, horario, marcador y boxscore. Un
+  proveedor faltante deja `pending`; una discrepancia deja `review`; una
+  contradicción posterior a la confirmación pasa a `review` sin sobrescribir
+  el payload/digest confirmado.
+- **Quién dispara la resolución:** en local, el endpoint protegido
+  `POST /api/settlement/check` ejecuta la consulta en background del servidor
+  (no requiere navegador abierto, pero sí API activa) o el wrapper offline de
+  reevaluación puede resolver únicamente la población seleccionada; los
+  schedulers `ENABLE_AUTO_SETTLEMENT`/`ENABLE_CLOSING_SCHEDULER` están en
+  `false` en `.env.example` y no son necesarios para una instalación limpia.
+- **Liquidación de apuestas:** es un paso separado del mismo flujo de
+  resultados y solo afecta registros locales nuevos compatibles con
+  `auto_settle=1`; los históricos importados quedan fuera. El wrapper de
+  reevaluación no liquida apuestas ni toca `bets`/`bankroll_state`.
+
+## Datos privados, licencias y atribución
+
+- **Fuera de Git:** `.env` (solo se publica `.env.example` con placeholders),
+  `data/` (SQLite, backups, cachés), `test_tmp/`, logs, evidencia cruda,
+  copias consistentes de evaluación, ledgers/registros privados, respaldos y
+  configuración personal de herramientas. `.gitignore` excluye `.env`, `data/`,
+  logs, SQLite, cachés y artefactos temporales; la evidencia, copias y ledgers
+  privados se mantienen fuera del índice y no se stagean, y `.gitignore` no se
+  usa para ocultar código o recursos necesarios.
+- **Evidencia local:** los informes históricos pueden citar rutas
+  `docs/evidence/...` de auditorías locales de staging; esa carpeta no forma
+  parte del repositorio público y no es necesaria para instalar, ejecutar ni
+  probar la aplicación. Los ejemplos públicos usan marcadores sanitizados en
+  [docs/EJEMPLOS_SANITIZADOS.md](docs/EJEMPLOS_SANITIZADOS.md).
+- **Datos de prueba:** las pruebas usan SQLite temporal y proveedores
+  simulados; los fixtures incluidos son ejemplos públicos o sintéticos sin
+  credenciales ni historial personal. Nunca pegues tokens reales en URLs,
+  logs, capturas o evidencia.
+- **Licencia del código:** el código propio se publica con fines de revisión y
+  experimentación, sin una licencia de código abierto explícita ni garantía de
+  idoneidad para apuestas reales; si necesitas reutilizarlo, contacta al
+  titular del repositorio. No se añadió una licencia nueva en esta
+  actualización. Las dependencias Python se rigen por sus propias licencias.
+- **Fuente local:** Plus Jakarta Sans se distribuye bajo SIL Open Font License
+  1.1; el texto completo está en
+  [api/static/fonts/PlusJakartaSans-OFL.txt](api/static/fonts/PlusJakartaSans-OFL.txt).
+  No se cargan fuentes desde CDN.
 
 ## Verificación y pruebas
 
@@ -269,7 +510,7 @@ Comandos ejecutados en el entorno de desarrollo (Python 3.12.3, WSL Ubuntu
 ```bash
 # Suite Python completa (499 pruebas en el entorno de desarrollo; 1 warning
 # esperado de dependencia Starlette/httpx). En un clon limpio sin la copia
-# privada del baseline, las 4 pruebas que la requieren se omiten automáticamente.
+# privada del baseline, las 4 pruebas que la requieren se omiten explícitamente.
 python -m pytest -o addopts="" -q --no-header
 
 # Pruebas puras/UI/E2E JavaScript (cada archivo debe salir con código 0)
@@ -288,14 +529,11 @@ node tests/layout_e2e.test.cjs
 Las pruebas usan SQLite temporal y proveedores simulados; no registran apuestas
 ficticias en una base real, no liquidan históricos y no necesitan credenciales
 reales. Las pruebas E2E de navegador requieren Microsoft Edge en Windows y
-levantan un servidor local temporal con datos simulados. La verificación de
-esta entrega se realizó además contra una instalación de staging aislada en
-`http://127.0.0.1:8030/`, sin activar el trial ni tocar la instalación histórica
-protegida. Para una instalación limpia, crea un virtualenv nuevo, instala
-`requirements.txt` (y `requirements-dev.txt` si vas a ejecutar las pruebas) y usa
-un `DB_PATH`, `HOME` y `TMPDIR` temporales; la instalación limpia se verificó
-desde un archivo del commit publicado con un virtualenv nuevo y sin `.env`,
-bases SQLite ni evidencia del entorno de desarrollo.
+levantan un servidor local temporal con datos simulados; las pruebas puras de
+lógica JS requieren solo Node.js. Para una instalación limpia, crea un
+virtualenv nuevo, instala `requirements.txt`/`requirements-dev.txt` y usa
+`DB_PATH`, `HOME` y `TMPDIR` temporales; el archivo publicado no incluye `.env`,
+SQLite ni evidencia del entorno de desarrollo.
 
 Nota sobre el warning conocido: la suite emite un `StarletteDeprecationWarning`
 al importar `fastapi/testclient.py` porque Starlette intenta `import httpx2` y,
@@ -303,12 +541,45 @@ si no está instalado, cae a `httpx` desde `starlette/testclient.py`. Es un avis
 de deprecación del cliente síncrono de pruebas; no afecta a la API en ejecución
 ni al modelo, se deja visible y no se silencia. Las pruebas que validan una
 copia local privada del baseline (`data/backups/baseline-20261216T005559Z.sqlite`,
-no incluida en el repositorio) se omiten automáticamente cuando esa copia no
-existe, como ocurre en un clon limpio.
+no incluida en el repositorio) se omiten automáticamente y de forma explícita
+cuando esa copia no existe, como ocurre en un clon limpio.
 
 La suite de pruebas y la documentación describen el comportamiento esperado,
 pero no constituyen una garantía de disponibilidad de proveedores externos ni
 de resultados económicos.
+
+## Estado de las últimas fases completadas
+
+El checkout integra el trabajo acumulado de Fases 1–19 sobre la base
+experimental 4.3.0, sin afirmar que exista un experimento prospectivo activo:
+
+- **Fases 1–12 (base):** esquema SQLite/snapshots inmutables, trial y baseline,
+  validación/backtest, calibración, identidad/linaje, preflight, auditoría de
+  dashboard y cierre del trial legacy sin identidad.
+- **Fase 13:** identidad jugador–equipo–partido con evidencia temporal exacta,
+  semántica temporal R8, M0/deduplicación de ofertas e invalidaciones
+  auditables.
+- **Fase 14:** compatibilidad de baseline/rebaseline y replay determinista
+  offline desde snapshots congelados.
+- **Fase 15:** procedencia durable de poblaciones (`population_provenance_v1`),
+  observabilidad, disponibilidad R7 por evento y preservación de conflictos.
+- **Fase 16:** linaje durable de observaciones y replay conjunto de
+  aceptados/rechazados; los lotes históricos sin manifiesto quedan
+  `reconstruction_limited`.
+- **Fase 17:** alcance de jornada `today`/`tomorrow` (`America/Bogota`) y
+  seguimiento live provisional acotado por pestaña visible, separado de R8.
+- **Fase 18:** filtros de calidad/estado/agrupación/orden en Picks, banner
+  diagnóstico y seguimiento local con lenguaje y colores semánticos.
+- **Fase 19:** selección estadística automatizada por mercado (política v2 con
+  contrastes con/sin M0, cobertura cruzada, ledger v2 separado), ficha del
+  modelo servido, guía de reevaluación y wrapper offline resultados → copia
+  consistente → evaluación → informe. Resultado real de Fase 19: 404
+  oportunidades canónicas, 45 con M0, 0 resultados R8, 1 jornada y
+  `evidencia_insuficiente` en los 8 mercados; sin holdout consultado.
+
+Las propuestas futuras (por ejemplo, el próximo experimento prospectivo) están
+en [docs/NEXT_EXPERIMENT_PROTOCOL.md](docs/NEXT_EXPERIMENT_PROTOCOL.md) y no se
+presentan como funcionalidades activas.
 
 ## Documentación adicional
 
@@ -334,15 +605,3 @@ de resultados económicos.
   auditoría sobre preparación prospectiva, linaje y variables.
 - [AUDIT_CONTEXT.md](AUDIT_CONTEXT.md) y [RESEARCH_MODELS_v4.2.md](RESEARCH_MODELS_v4.2.md):
   contexto histórico de auditoría e investigación.
-
-## Licencia y activos de terceros
-
-El código propio se publica con fines de revisión y experimentación, sin una
-licencia de código abierto explícita ni garantía de idoneidad para apuestas
-reales; si necesitas reutilizarlo, contacta al titular del repositorio. Las
-dependencias Python se rigen por sus propias licencias (consulta
-`requirements.txt` y los metadatos de cada paquete). La fuente local Plus Jakarta
-Sans se distribuye bajo la SIL Open Font License 1.1; el texto completo está en
-[api/static/fonts/PlusJakartaSans-OFL.txt](api/static/fonts/PlusJakartaSans-OFL.txt).
-Los fixtures de pruebas incluidos son ejemplos públicos o sintéticos usados solo
-para validar el código; no contienen credenciales ni historial personal.

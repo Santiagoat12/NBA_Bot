@@ -20,8 +20,8 @@ read-only sobre la copia; `issued_at` UTC; día de partido según `match_key`):
 
 | Fingerprint | Filas | Fecha emisión (UTC) | Días de partido | Manifiesto / config efectiva | Evidencia de cambios | Comparabilidad con el vigente |
 |---|---:|---|---|---|---|---|
-| `8c506b60a5e2dc5fbe463a3bc60cdaad568cf147581c6378266fe97ade3b27cd` | 73 | 2026-12-17T18:25:38 | 2026-12-17 (73) | Sin `analysis_run_manifest`; snapshot 1855; config efectiva no capturada en manifiesto | Seed de rebaseline 1846; Fase 13 posteriormente modificó `models/hybrid_engine.py`, `collectors/results.py`, `collectors/colombia_scraper.py`, `utils/player_identity.py`, `utils/prop_pipeline.py` (REPORTADO en `docs/evidence/fase13`) | **Indeterminada**; no se reincorpora |
-| `f4f4ecb758cdeefeef278fe7fb57ef58c04ad8f98b86fe824bb4c28a98ac0b67` | 75 | 2026-12-17T20:33:23 | 2026-12-17 (75) | Sin manifiesto; snapshot 1866; config efectiva no capturada | Fingerprint final de Fase 13 tras cambios de identidad/R8/dedupe (REPORTADO en `docs/evidence/fase13`) | **Indeterminada**; no se reincorpora |
+| `8c506b60a5e2dc5fbe463a3bc60cdaad568cf147581c6378266fe97ade3b27cd` | 73 | 2026-12-17T18:25:38 | 2026-12-17 (73) | Sin `analysis_run_manifest`; snapshot 1855; config efectiva no capturada en manifiesto | Seed de rebaseline 1846; Fase 13 posteriormente modificó `models/hybrid_engine.py`, `collectors/results.py`, `collectors/colombia_scraper.py`, `utils/player_identity.py`, `utils/prop_pipeline.py` (REPORTADO en el informe local de Fase 13; evidencia no distribuida en el repositorio) | **Indeterminada**; no se reincorpora |
+| `f4f4ecb758cdeefeef278fe7fb57ef58c04ad8f98b86fe824bb4c28a98ac0b67` | 75 | 2026-12-17T20:33:23 | 2026-12-17 (75) | Sin manifiesto; snapshot 1866; config efectiva no capturada | Fingerprint final de Fase 13 tras cambios de identidad/R8/dedupe (REPORTADO en el informe local de Fase 13; evidencia no distribuida en el repositorio) | **Indeterminada**; no se reincorpora |
 | `4ea88df1f522d7153f8c203cb784747cd3233a91ce1973537ece4fbb07c6a466` | 220 | 2026-12-17T21:27:07–22:31:33 | 2026-12-17 (220) | Manifiestos 1883/1891/1900; `config_sha256=34c9778d809fd85b…` | Baseline 1874; Fase 14 cambió `utils/model_identity.py`, `models/hybrid_engine.py`, `models/slate_audit.py` (REPORTADO) | **Indeterminada**; no se reincorpora |
 | `4af5cd969823b738427c76a13f1c7e232d119f559116c532f162213937dbcd18` | 23 | 2026-12-18T00:07:31 | 2026-12-17 (23) | Manifiesto 1909; `config_sha256=34c9778d809fd85b…` | Fase 15 cambió `models/calibration_audit.py`, `utils/availability_policy.py` (REPORTADO) | **Indeterminada**; no se reincorpora |
 | `cb4123ebc21095ac2ffa591ce39aa3cc7fec0d298922bd7d7fdf15c74b05531b` | 498 | 2026-12-18T00:59:00–02:00:45 | 2026-12-17 (60), 2026-12-18 (438) | Manifiestos 1921/1930/1939/1950; `config_sha256=34c9778d809fd85b…` | Fase 16 cambió `models/calibration_audit.py`, `models/trial_policy.py` y capa de linaje/observaciones (REPORTADO); Fase 17 añadió `utils/analysis_scope.py`, `collectors/live_*`, cambios en `collectors/colombia_scraper.py` y `config.py` (REPORTADO) | **Indeterminada**; no se reincorpora |
@@ -204,39 +204,42 @@ no abre la base histórica, no lee/imprime secretos y no usa
 rebaseline, no dispara refresh de inferencia ni consulta el holdout para elegir
 versiones.
 
-### Comando PowerShell reproducible (lanzador LF local)
+### Invocación pública reproducible
 
-La ejecución real debe hacerse desde WSL Ubuntu-24.04 con el Python existente y
-un lanzador LF que fije las rutas del entorno y `--runtime-root` al staging
-para que el fingerprint servido sea el efectivo de staging (no el default del
-checkout). El lanzador local no se publica en Git (evita rutas personales en el
-repo); su contenido equivalente es:
+El wrapper es una herramienta Python del propio repositorio y no depende de
+archivos privados ni de evidencia local. Desde la raíz del checkout, con tu
+`.env` local o variables de entorno ya configuradas:
 
 ```bash
-PY="/ruta/al/.venv/bin/python"
-STAGING="/ruta/al/staging"
-CHECKOUT="/ruta/al/checkout"
-cd "$STAGING"
-exec "$PY" "$CHECKOUT/tools/run_diagnostic_reevaluation.py" \
-  --runtime-root "$STAGING" \
-  --db "$STAGING/data/nba_quant_v3.sqlite" \
-  --output-dir "$STAGING/data/market_evaluations" \
+python tools/run_diagnostic_reevaluation.py \
+  --db data/nba_quant_v3.sqlite \
+  --output-dir data/market_evaluations \
   --population diagnostic \
-  --match-days "2026-12-18" \
-  "$@"
+  --match-days 2026-12-18
 ```
 
-Invocación PowerShell (un solo comando, sin comillas anidadas frágiles):
+- `--db` es la SQLite local de trabajo (se abre para leer la población
+  seleccionada y, si hay partidos elegibles sin resultado completo, escribir
+  únicamente los resultados/evidencia seleccionados descritos arriba).
+- `--output-dir` es un directorio local ignorado por Git donde se guardan
+  copias consistentes, artefactos e informes (`reports/latest.md`).
+- `--population diagnostic` es la única población permitida; `--match-days`
+  acepta una lista separada por comas (`2026-12-18,2026-12-19`) y puede omitirse
+  (o dejarse vacío) para usar todas las jornadas dentro de la ventana temporal
+  de 30 días.
+- `--runtime-root /ruta/a/un/runtime` es opcional: úsalo solo si ejecutas el
+  wrapper del checkout contra otro directorio de runtime aislado que tenga su
+  propio `.env` y código servido (por ejemplo, una instalación local separada
+  con su propia configuración efectiva). Si ejecutas el repositorio clonado
+  normal desde su raíz, no lo necesitas.
+- Opciones de reproducibilidad/ajuste: `--min-post-start-minutes` (90 por
+  defecto), `--max-age-days` (30), `--bootstrap-samples` (1000), `--seed` (430)
+  y `--now` (timestamp UTC solo para pruebas reproducibles).
 
-```powershell
-wsl.exe -d Ubuntu-24.04 -- bash /mnt/c/.../docs/evidence/fase19/run_diagnostic_reevaluation.sh
-```
-
-El lanzador local admite `NBA_MATCH_DAYS` (por defecto `2026-12-18`; vacío
-para no filtrar por día y usar la ventana de 30 días), `NBA_STAGING_ROOT`,
-`NBA_CHECKOUT_ROOT` y `NBA_PYTHON`. El comando **no se ejecutó** en este cierre
-de preparación: sólo se probaron sus funciones/unidad sobre SQLite temporal y su
-lógica de copia/evaluación/informe con pruebas automatizadas.
+El comando **no se ejecutó** durante el cierre documental de Fase 19: sus
+funciones, idempotencia, copia, evaluación e informe se probaron sobre SQLite
+temporal y datos sintéticos. No imprime secretos, no usa la base histórica, no
+consulta el holdout para elegir versiones y no liquida apuestas.
 
 ### Estado actual y condición para ejecutarlo
 
@@ -253,7 +256,7 @@ lógica de copia/evaluación/informe con pruebas automatizadas.
   `start_time <= now - min_post_start_minutes` (90 min por defecto) y aun así
   devolverá resultados sólo si ambos proveedores confirman acuerdo R8; los
   pendientes se reportan como tales. Para jornadas posteriores, ajustar
-  `--match-days`/`NBA_MATCH_DAYS` o dejarlo vacío para la ventana de 30 días.
+  `--match-days` u omitirlo para usar la ventana de 30 días.
 
 ## 4. Contrato del próximo informe
 

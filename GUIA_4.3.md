@@ -5,22 +5,37 @@ casas ni de que produzca ganancias. El bot no envía apuestas, no opera en casas
 de apuestas, no cobra premios y no mueve dinero: solo analiza mercados,
 mantiene un registro local y verifica resultados con fuentes independientes.
 
+**Estado actual:** el trial de staging usado durante el desarrollo quedó
+`closed` / `not_activated` (`experiment_id=null`), el baseline 1874 sigue
+incompatible por cambio de fingerprint y no hay un experimento prospectivo
+activo. El laboratorio de selección por mercado usa la política congelada v2;
+en la copia consistente de Fase 19 los 8 mercados devolvieron
+`evidencia_insuficiente` (0 resultados R8 confirmados) y no se consultó holdout.
+
 ## Puesta en marcha
 
-1. Instala las dependencias con `pip install -r requirements.txt` en un
-   virtualenv propio y copia `.env.example` a `.env`.
-2. Define un `API_TOKEN` local antes de usar rutas POST o exponer la API fuera
-   de `127.0.0.1`. No publiques `.env` ni compartas su contenido.
-3. Ejecuta `python run_all.py --api-only` y abre <http://127.0.0.1:8000>.
-4. Conecta el token en el dashboard solo si vas a usar funciones privadas como
-   el registro de apuestas o el seguimiento. El registro se guarda en la base
-   SQLite configurada por `DB_PATH`.
+1. Crea un virtualenv propio e instala las dependencias:
+   `python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements.txt`.
+   Para ejecutar pruebas añade `pip install -r requirements-dev.txt`.
+2. Copia `.env.example` a `.env` (`cp .env.example .env`) y edítalo solo en tu
+   máquina. El ejemplo usa valores seguros de exploración local
+   (`AUTO_REFRESH=false`, `ENABLE_AUTO_SETTLEMENT=false`,
+   `ENABLE_CLOSING_SCHEDULER=false`) y secretos vacíos/placeholder.
+3. Define un `API_TOKEN` local antes de usar rutas POST o exponer la API fuera
+   de `127.0.0.1`. No publiques `.env` ni compartas su contenido. Para Telegram
+   opcional define `TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` válidos.
+4. Ejecuta `python run_all.py --api-only` y abre <http://127.0.0.1:8000>. Sin
+   token de Telegram, `python run_all.py` también inicia solo la API.
+5. El primer inicio crea la SQLite local en `DB_PATH` (por defecto
+   `data/nba_quant_v3.sqlite`); no activa un experimento prospectivo.
+   Reiniciar la API no extiende ni reinicia la prueba. Los logs locales quedan
+   en `logs/` (excluido del repositorio).
 
-El primer inicio no activa un experimento prospectivo. Reiniciar la API no
-extiende ni reinicia la prueba. Para Telegram opcional, define
-`TELEGRAM_BOT_TOKEN` y `TELEGRAM_CHAT_ID` válidos y ejecuta `python run_all.py`.
-Mantén el equipo encendido y sin suspensión mientras esperas actualizaciones;
-los logs locales quedan en `logs/` (excluido del repositorio).
+Para una instalación o prueba aislada usa un directorio temporal con
+`DB_PATH` propio y no copies `.env`, bases SQLite ni respaldos de otro entorno.
+No hay archivos privados necesarios para instalar, ejecutar o probar el
+proyecto; las pruebas que validan una copia privada del baseline se omiten
+explícitamente si esa copia no existe.
 
 ## Uso y estados de las señales
 
@@ -45,8 +60,9 @@ los logs locales quedan en `logs/` (excluido del repositorio).
 
 ## Cómo interpretar las métricas
 
-- **Probabilidad estimada** es la probabilidad del modelo para la selección;
-  **cuota** es el precio decimal; **mercado** es la probabilidad implícita.
+- **Probabilidad estimada** es la probabilidad del modelo para la selección
+  (condicional a no-push); **cuota** es el precio decimal; **mercado** es la
+  probabilidad implícita.
 - **EV** es el valor esperado por unidad apostada:
   `EV = (1 - p_push) × (p_final × cuota - 1)`. **EV\*** resta al EV
   `0.50 × SE` y lo limita a cero; no es una ganancia garantizada.
@@ -61,15 +77,23 @@ los logs locales quedan en `logs/` (excluido del repositorio).
   historial prospectivo de apuestas. Las definiciones largas están en la ayuda
   desplegable del dashboard.
 
-## Colores y accesibilidad
+## Modelo servido frente a laboratorios
 
-El tema es oscuro, con Plus Jakarta Sans local y sin emojis usados como icono.
-El verde se reserva para hechos favorables confirmados (acierto histórico
-confirmado, apuesta ganada, ganancia realizada, fuente operativa/fresca); el
-rojo señala fallos confirmados; push/VOID y desconocidos usan neutro con patrón
-y texto; advertencias y revisión usan ámbar. Filtros, probabilidad, EV, Alpha y
-ranking usan el acento cian/dorado. Cada estado conserva texto, icono o patrón y
-etiquetas accesibles además del color.
+- **Modelo servido:** `predictions.p_model` es la probabilidad final
+  condicional a no-push registrada al emitir, construida por
+  `models/hybrid_engine.py`, `models/quant_v4.py` y `models/distributions.py` con
+  líneas/cuotas reales y mezcla log-odds con el mercado Power no-vig. No hay
+  calibración post-hoc aplicada en producción. La ficha completa está en
+  [docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md).
+- **Backtest y laboratorio antiguo:** `models/backtest.py` y
+  `models/model_lab.py` usan líneas sintéticas `.5` y no mezclan mercado; son
+  diagnóstico histórico de proyección/distribución, no prueba de superioridad
+  frente al mercado ni ROI. El endpoint antiguo `/api/analytics/model-lab` queda
+  marcado `deprecated_approximation=true`.
+- **Laboratorio de selección por mercado (Fase 19):** `tools/market_selection.py`
+  evalúa el modelo vigente y alternativas solo desde payload congelado, líneas
+  reales, linaje pre-emisión y resultados R8 verificados. No cambia pesos,
+  modelo servido, `active_weights`, trial ni baseline.
 
 ## Laboratorio de selección por mercado (Fase 19)
 
@@ -96,10 +120,69 @@ ganador ni tablas. Las líneas sintéticas `.5` del backtest no participan en la
 decisión. La cobertura muestra oportunidades canónicas, con/sin M0 válido,
 resolución R8, pendientes, causas, partidos y jornadas.
 
+### Comandos públicos de evaluación y reevaluación
+
+Desde la raíz de un clon con su `.env` local:
+
+```bash
+# Evaluación read-only sobre una copia consistente existente.
+python tools/market_selection.py \
+  --db data/mi_copia_consistente.sqlite \
+  --output-dir data/market_evaluations \
+  --copy-metadata data/mi_copia_consistente.metadata.json \
+  --bootstrap-samples 1000 --seed 430
+
+# Reevaluación local de la población diagnóstica seleccionada:
+# guarda resultados/evidencia seleccionados (idempotente), crea copia
+# consistente nueva, evalúa sobre ella y genera informe. No liquida apuestas,
+# no activa trial/schedulers ni modifica el modelo servido.
+python tools/run_diagnostic_reevaluation.py \
+  --db data/nba_quant_v3.sqlite \
+  --output-dir data/market_evaluations \
+  --population diagnostic \
+  --match-days YYYY-MM-DD
+```
+
+`--match-days` puede omitirse (ventana de 30 días) o recibir una lista separada
+por comas; `--runtime-root /ruta/a/un/runtime` es opcional si ejecutas el
+wrapper del checkout contra otro runtime aislado con su propio `.env`/código
+servido. Los informes quedan en `data/market_evaluations/reports/latest.md`.
 Consulta [docs/METODOLOGIA_SELECCION.md](docs/METODOLOGIA_SELECCION.md),
 [docs/FICHA_MODELO_SERVIDO.md](docs/FICHA_MODELO_SERVIDO.md) y
 [docs/REVALUACION_DIAGNOSTICA.md](docs/REVALUACION_DIAGNOSTICA.md) para el
-detalle completo, incluido el comando offline de reevaluación.
+detalle completo, incluidas escrituras autorizadas y límites.
+
+## Seguimiento live provisional frente a resultados finales
+
+- **Live provisional (navegador):** `/api/bets/live` consulta ESPN de forma
+  provisional solo mientras “Mis apuestas” está visible y la pestaña no está
+  oculta. El polling usa `setTimeout` recursivo, caché/backoff en servidor y
+  estados “En vivo”, “Descanso” o “Final pendiente de confirmar”; nunca confirma
+  R8, nunca liquida y no se mezcla con `result_games`/`result_evidence`.
+- **Resultado final R8 (servidor):** solo se confirma con acuerdo independiente
+  NBA (`stats.nba.com` V3) y ESPN en identidad, horario, marcador y boxscore.
+  Un proveedor faltante queda `pending`; un desacuerdo `review`; una
+  contradicción posterior a confirmación queda en `review` sin sobrescribir la
+  evidencia confirmada. Nunca se confirma por tiempo transcurrido. DNP/lesión no
+  es VOID automático; mercados o combinadas ambiguas quedan en revisión.
+- **Disparo local:** `POST /api/settlement/check` protegido por token ejecuta la
+  consulta en background del servidor; no requiere navegador abierto, pero sí
+  API activa. Los schedulers `ENABLE_AUTO_SETTLEMENT`/`ENABLE_CLOSING_SCHEDULER`
+  están en `false` en `.env.example`; actívalos solo de forma explícita.
+- **Liquidación local:** solo aplica a registros nuevos `local_tracking_v1`
+  compatibles con `auto_settle=1`; los históricos importados quedan fuera. El
+  wrapper `run_diagnostic_reevaluation.py` no liquida apuestas ni toca
+  `bets`/`bankroll_state`.
+
+## Colores y accesibilidad
+
+El tema es oscuro, con Plus Jakarta Sans local y sin emojis usados como icono.
+El verde se reserva para hechos favorables confirmados (acierto histórico
+confirmado, apuesta ganada, ganancia realizada, fuente operativa/fresca); el
+rojo señala fallos confirmados; push/VOID y desconocidos usan neutro con patrón
+y texto; advertencias y revisión usan ámbar. Filtros, probabilidad, EV, Alpha y
+ranking usan el acento cian/dorado. Cada estado conserva texto, icono o patrón y
+etiquetas accesibles además del color.
 
 ## Trial, preflight y baseline
 
@@ -134,6 +217,21 @@ detalle completo, incluido el comando offline de reevaluación.
   públicos quedan ocultos hasta actualizar; es comportamiento de seguridad de
   datos, no un fallo silencioso. Los errores de proveedor se muestran como
   diagnósticos separados y no se rellenan con señales fabricadas.
+- El motor servido mantiene el tope efectivo `min(0.25, MAX_STAT_WEIGHT, w)` en
+  `_stat_weight` (documentado, no corregido en esta actualización); los 889
+  registros diagnósticos de fingerprints anteriores tienen comparabilidad
+  indeterminada y no se reincorporan al análisis del vigente.
+
+## Datos privados y licencias
+
+No publiques `.env`, SQLite/WAL/SHM, logs, evidencia cruda, copias consistentes,
+ledgers privados, respaldos ni registros personales de apuestas. Este
+repositorio solo incluye `.env.example` con placeholders y fixtures
+públicos/sintéticos. El código propio no tiene una licencia de código abierto
+explícita; las dependencias conservan sus licencias y la fuente local Plus
+Jakarta Sans se distribuye bajo SIL Open Font License 1.1 (texto en
+[api/static/fonts/PlusJakartaSans-OFL.txt](api/static/fonts/PlusJakartaSans-OFL.txt)).
+Consulta [README.md](README.md) para la política de datos privados y licencias.
 
 ## Verificación
 
@@ -144,13 +242,15 @@ La suite Python requiere la dependencia de desarrollo
 python -m pytest -o addopts="" -q --no-header
 ```
 
-Las pruebas JavaScript/E2E se ejecutan con Node.js en Windows y Microsoft Edge
-headless (`slate_logic.test.cjs`, `theme_ux.test.cjs`,
-`typography_ux.test.cjs`, `pick_schedule.test.cjs`,
-`observability_ux.test.cjs`, `market_selection_ui.test.cjs`,
-`phase17_ui_e2e.test.cjs`, `phase18_ui_e2e.test.cjs`,
-`phase19_ui_e2e.test.cjs` y `layout_e2e.test.cjs`). Usan SQLite temporal,
-proveedores simulados y datos de ejemplo; no necesitan credenciales reales ni
-registran apuestas ficticias en una base real. Consulta el
-[README.md](README.md) para el detalle de comandos, instalación limpia y
-documentación adicional.
+En el entorno de desarrollo son 499 pruebas (1 warning conocido de
+Starlette/httpx); en un clon limpio sin la copia privada del baseline, las 4
+pruebas que la requieren se omiten explícitamente. Las pruebas
+JavaScript/E2E se ejecutan con Node.js en Windows y Microsoft Edge headless
+(`slate_logic.test.cjs`, `theme_ux.test.cjs`, `typography_ux.test.cjs`,
+`pick_schedule.test.cjs`, `observability_ux.test.cjs`,
+`market_selection_ui.test.cjs`, `phase17_ui_e2e.test.cjs`,
+`phase18_ui_e2e.test.cjs`, `phase19_ui_e2e.test.cjs` y
+`layout_e2e.test.cjs`). Usan SQLite temporal, proveedores simulados y datos de
+ejemplo; no necesitan credenciales reales ni registran apuestas ficticias en
+una base real. Consulta el [README.md](README.md) para instalación limpia,
+estructura, comandos públicos y documentación adicional.

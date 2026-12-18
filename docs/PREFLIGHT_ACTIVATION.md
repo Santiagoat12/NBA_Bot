@@ -1,5 +1,10 @@
 # Preflight y activación explícita del trial prospectivo
 
+> **Nota de publicación:** las referencias a `docs/evidence/...` de este
+> documento son evidencia local de auditoría de staging y no se distribuyen en
+> el repositorio. No son necesarias para instalar, ejecutar ni probar la
+> aplicación; las rutas operativas públicas son las de `README.md`/`GUIA_4.3.md`.
+
 Este documento describe el flujo operativo implementado en Fases 8 y 9.
 Arrancar la API, refrescar cuotas, consultar el dashboard o ejecutar
 schedulers **no inicia un experimento**. El único camino de activación

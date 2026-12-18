@@ -1,5 +1,10 @@
 # Hallazgos de auditoría — preparación prospectiva, linaje y variables (Fase 6)
 
+> **Nota de publicación:** este es un informe histórico. Las referencias a
+> `docs/evidence/...`, `TESTING.md` o `docs/PROSPECTIVE_READINESS.md` son
+> documentos/evidencia locales de auditoría no incluidos en el repositorio
+> público; no son necesarios para instalar, ejecutar ni probar la aplicación.
+
 Fecha: 2026-12-16 (UTC). Este documento separa **implementado y verificado con
 tests**, **inspeccionado manualmente**, **medido con datos históricos** y
 **pendiente por falta de datos/acceso**. No afirma superioridad predictiva ni
@@ -17,9 +22,9 @@ La copia congelada inspeccionada en solo lectura,
 - `bets`: 0 filas.
 
 `data/test_import.sqlite` también contiene 0 predicciones/resultados/observaciones.
-Por tanto el veredicto reproducible es **evidencia insuficiente** (ver
-`docs/PROSPECTIVE_READINESS.md`): no hay observaciones para calcular M0/M1/M2
-ni resultados confirmados R8.
+Por tanto el veredicto reproducible es **evidencia insuficiente** (informe
+local de readiness no incluido en el repositorio): no hay observaciones para
+calcular M0/M1/M2 ni resultados confirmados R8.
 
 ## 1. Hallazgos clasificados
 
@@ -294,8 +299,9 @@ prospectiva (siguen siendo insuficientes).
   (`database_unchanged=true`) por `local.trial_state` (legacy abierto),
   `availability:not_submitted`, M0 `market_one_sided_only` y R8
   `unverified`/`live`/`live_verified=false`. No se ejecutó `--activate`. Las
-  auditorías y capturas están en `docs/evidence/fase9/` y el detalle en
-  `docs/PREFLIGHT_ACTIVATION.md`/`TESTING.md`.
+  auditorías y capturas eran evidencia local de staging (no incluida en el
+  repositorio) y el detalle operativo público está en
+  `docs/PREFLIGHT_ACTIVATION.md`.
 - **Fingerprint**: sin cambios en `models/`, `collectors/`, `utils/` ni
   defaults de `config.py`; checkout sin `.env`:
   `51e0bc1e47a3139e8cb131e62d243dd48bfe226378a7b0d513b260d278d2ea3d`; staging
@@ -360,8 +366,8 @@ prospectiva (siguen siendo insuficientes).
   `≤2,50`, EV*, Wilson LB, Brier, ECE y `No disponible` conservados. Staging
   real: banner “Preflight bloqueado; trial no iniciado”, “Partidos próximos 39
   · 17–21 dic 2026”, disponibilidad 14/16 con DAL/IND, sin overflow a
-  1280/390; capturas y `staging_ui_probe.json` en
-  `docs/evidence/fase10/`.
+  1280/390; capturas y `staging_ui_probe.json` eran evidencia local de
+  staging (no incluida en el repositorio).
 - **Fingerprint y verificación**: tras los cambios de `models/validation.py`,
   `collectors/results.py`, `utils/availability_policy.py` y
   `utils/prop_pipeline.py`, el fingerprint de staging con `.env` histórico es

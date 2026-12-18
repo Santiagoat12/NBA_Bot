@@ -1,7 +1,7 @@
 # Ficha del modelo servido por mercado (v4.3.0)
 
 Documento derivado del código real del motor servido, no de etiquetas de la UI.
-Las citas `archivo::función` corresponden al checkout de trabajo; los números
+Las citas `archivo::función` corresponden al repositorio publicado; los números
 de línea son orientativos y pueden desplazarse con cambios de documentación.
 Este documento no cambia el modelo, pesos, trial, baseline ni la instalación
 histórica.
