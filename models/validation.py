@@ -7,14 +7,109 @@ import numpy as np
 import config
 
 
-def evaluate_predictions(rows, now=None):
+HOLDOUT_SPLIT = "test"
+SELECTION_SPLITS = ("train", "val")
+
+
+def require_selection_split(split_name):
+    """Reject using the chronological holdout ``test`` for tuning/selection.
+
+    R4: hyperparameter or weight selection may only read ``train``/``val``.
+    The final ``test`` block is reserved for one-shot evaluation.
+    """
+    normalized = str(split_name or "").strip().lower()
+    if normalized not in SELECTION_SPLITS:
+        raise ValueError(
+            f"Split {split_name!r} no permitido para seleccion/optimizacion; "
+            f"solo {SELECTION_SPLITS} (el bloque {HOLDOUT_SPLIT!r} es holdout intacto)"
+        )
+    return normalized
+
+
+def _parse_timestamp(value):
+    if value is None:
+        return None
+    try:
+        parsed = datetime.fromisoformat(str(value).replace('Z','+00:00'))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed
+
+
+def evaluate_predictions(rows, now=None, experiment=None):
     now = now or datetime.now(timezone.utc)
+    if experiment is not None and not isinstance(experiment, dict):
+        experiment = dict(experiment)
+    exp_status = None if experiment is None else str(experiment.get('status') or 'open')
+    legacy_unidentified = bool(
+        experiment is not None
+        and (
+            str(experiment.get('close_kind') or '') == 'legacy_unidentified'
+            or experiment.get('legacy_unidentified') is True
+            or str(experiment.get('identity_status') or '') == 'legacy_unidentified'
+        )
+    )
+    if legacy_unidentified:
+        rows = []
+    exp_id = (
+        str(experiment.get('experiment_id'))
+        if experiment is not None and experiment.get('experiment_id') not in (None, '')
+        else None
+    )
+    exp_fp = (
+        str(experiment.get('model_fingerprint') or experiment.get('fingerprint'))
+        if experiment is not None
+        and (experiment.get('model_fingerprint') or experiment.get('fingerprint'))
+        else None
+    )
+    exp_start = _parse_timestamp(experiment.get('started_at')) if experiment is not None else None
+    exp_end = _parse_timestamp(experiment.get('ends_at')) if experiment is not None else None
+    exp_closed = _parse_timestamp(experiment.get('closed_at')) if experiment is not None else None
+    # A closed experiment stops new emissions, but predictions validly issued
+    # inside its frozen window remain evaluable when settled after closed_at.
+    effective_end = exp_end
+    if exp_closed is not None and (effective_end is None or exp_closed < effective_end):
+        effective_end = exp_closed
     seen = set()
     valid = []
     matured = []
+    excluded_by_experiment = 0
+    excluded_unlinked_experiment = 0
+    excluded_experiment_id_mismatch = 0
+    excluded_fingerprint_mismatch = 0
     for row in sorted(rows,key=lambda r:(r['issued_at'],r.get('id',''))):
         if row.get('market_style','two_way') != 'two_way':
             continue
+        if experiment is not None:
+            issued_at_filter = _parse_timestamp(row.get('issued_at'))
+            inside_window = (
+                issued_at_filter is not None
+                and (exp_start is None or issued_at_filter >= exp_start)
+                and (effective_end is None or issued_at_filter <= effective_end)
+            )
+            if exp_fp:
+                row_fp = row.get('model_fingerprint')
+                if row_fp is not None and str(row_fp) != exp_fp:
+                    excluded_fingerprint_mismatch += 1
+                    excluded_by_experiment += 1
+                    continue
+            if not inside_window:
+                excluded_by_experiment += 1
+                continue
+            # Durable experiment membership: when the experiment carries an
+            # id, legacy rows without a link are not attributed retroactively.
+            if exp_id is not None:
+                row_exp = row.get('experiment_id')
+                if row_exp in (None, ''):
+                    excluded_unlinked_experiment += 1
+                    excluded_by_experiment += 1
+                    continue
+                if str(row_exp) != exp_id:
+                    excluded_experiment_id_mismatch += 1
+                    excluded_by_experiment += 1
+                    continue
         if row["outcome_key"] in seen:
             continue
         # Freeze the first forecast of an outcome, including its settlement status.
@@ -40,8 +135,24 @@ def evaluate_predictions(rows, now=None):
     result.update(issued_unique=len(seen),matured=len(matured),resolved=len(resolved),
                   unresolved=len(matured)-len(resolved),coverage_pct=coverage*100,
                   voids=sum(r.get('result')=='VOID' for r in matured),
-                  excluded=sum(r.get('result')=='EXCLUDED' for r in matured))
+                  excluded=sum(r.get('result')=='EXCLUDED' for r in matured)+excluded_by_experiment,
+                  experiment_id=exp_id, experiment_status=exp_status,
+                  legacy_unidentified=legacy_unidentified,
+                  excluded_by_experiment=excluded_by_experiment,
+                  excluded_unlinked_experiment=excluded_unlinked_experiment,
+                  excluded_experiment_id_mismatch=excluded_experiment_id_mismatch,
+                  excluded_fingerprint_mismatch=excluded_fingerprint_mismatch,
+                  experiment_membership_policy=(
+                      "issued_at in [started_at, min(ends_at, closed_at)] and durable experiment_id "
+                      "match when experiment_id is present; status='closed' stops new emissions "
+                      "but does not erase valid in-window forecasts"
+                  ))
     if not valid:
+        if legacy_unidentified:
+            result["reason"] = (
+                "Trial legacy sin identidad suficiente: predicciones históricas excluidas "
+                "de la evaluación prospectiva"
+            )
         return result
     y = np.array([1.0 if r["result"] == "WON" else 0.0 for r in valid])
     p = np.clip([r["p_model"] for r in valid], 1e-6, 1 - 1e-6)

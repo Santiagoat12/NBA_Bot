@@ -3,8 +3,8 @@ from collections import Counter
 from models.quote_board import parse_time
 from datetime import datetime,timezone
 
-def build_slate_coverage(data,funnel,picks,injuries):
-    out=[];now=datetime.now(timezone.utc)
+def build_slate_coverage(data,funnel,picks,injuries,now=None):
+    out=[];now=now or datetime.now(timezone.utc)
     by_match=funnel.get("by_match") or {}
     for key,event in sorted((data.get("events") or {}).items(),key=lambda kv:str(kv[1].get("start_time") or "9999")):
         rows=[p for p in data.get("props",[]) if p.get("match_key")==key]

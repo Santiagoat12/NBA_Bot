@@ -80,11 +80,30 @@ AUTO_REFRESH = os.getenv("AUTO_REFRESH", "true").lower() in {"1", "true", "yes",
 STATS_TTL_HOURS = float(os.getenv("STATS_TTL_HOURS", "6"))
 POSITIONS_TTL_DAYS = int(os.getenv("POSITIONS_TTL_DAYS", "30"))
 ODDS_HISTORY_DAYS = int(os.getenv("ODDS_HISTORY_DAYS", "30"))
+# Retencion temporal de snapshots (dias). Los referenciados por predicciones,
+# observaciones o experimentos nunca se podan; tampoco los snapshots inmutables.
+SNAPSHOT_RETENTION_DAYS = int(os.getenv("SNAPSHOT_RETENTION_DAYS", "30"))
 PICKS_MAX_AGE_MIN = int(os.getenv("PICKS_MAX_AGE_MIN", "30"))
 ENABLE_GAME_PICKS = os.getenv("ENABLE_GAME_PICKS", "false").lower() in {"1", "true", "yes", "on"}
 ENABLE_CLOSING_SCHEDULER = os.getenv("ENABLE_CLOSING_SCHEDULER", "true").lower() in {"1", "true", "yes", "on"}
 CLOSING_LOOKAHEAD_MIN = int(os.getenv("CLOSING_LOOKAHEAD_MIN", "5"))
 CLOSING_POLL_SECONDS = int(os.getenv("CLOSING_POLL_SECONDS", "45"))
+
+# Seguimiento live local de registros nuevos compatibles (provisional, nunca R8 final).
+# El navegador consulta /api/bets/live solo cuando "Mis apuestas" está visible;
+# el servidor reutiliza caché/backoff por partido y cesa al cerrar la pestaña,
+# apagar WSL o detener la API (no hay scheduler de resultados live).
+LIVE_TRACKING_ENABLED = os.getenv("LIVE_TRACKING_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+LIVE_POLL_SECONDS = max(5, int(os.getenv("LIVE_POLL_SECONDS", "15")))
+LIVE_CACHE_SECONDS = max(5, int(os.getenv("LIVE_CACHE_SECONDS", "15")))
+LIVE_STALE_SECONDS = max(10, int(os.getenv("LIVE_STALE_SECONDS", "45")))
+LIVE_SCOREBOARD_CACHE_SECONDS = max(10, int(os.getenv("LIVE_SCOREBOARD_CACHE_SECONDS", "30")))
+LIVE_BACKOFF_BASE_SECONDS = max(5, int(os.getenv("LIVE_BACKOFF_BASE_SECONDS", "15")))
+LIVE_BACKOFF_MAX_SECONDS = max(30, int(os.getenv("LIVE_BACKOFF_MAX_SECONDS", "120")))
+LIVE_PROVIDER_TIMEOUT_SECONDS = max(5, int(os.getenv("LIVE_PROVIDER_TIMEOUT_SECONDS", "12")))
+LIVE_PREGAME_WINDOW_MINUTES = max(1, int(os.getenv("LIVE_PREGAME_WINDOW_MINUTES", "30")))
+LIVE_FINAL_REFRESH_SECONDS = max(60, int(os.getenv("LIVE_FINAL_REFRESH_SECONDS", "300")))
+LIVE_TRACKING_SCOPE = "local_tracking_v1"
 
 # ---------------------------------------------------------------------------
 # Bankroll y riesgo (conservador, sin forzar MIN_STAKE_COP)

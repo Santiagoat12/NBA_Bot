@@ -174,6 +174,61 @@ def _parse_ts(value: Any) -> Optional[float]:
         return None
 
 
+def _scope_window(
+    scope_start_utc: Any = None, scope_end_utc: Any = None
+) -> Optional[Tuple[float, float]]:
+    start = _parse_ts(scope_start_utc) if scope_start_utc else None
+    end = _parse_ts(scope_end_utc) if scope_end_utc else None
+    if start is None or end is None or end <= start:
+        return None
+    return (float(start), float(end))
+
+
+def _start_in_window(value: Any, window: Optional[Tuple[float, float]]) -> bool:
+    if window is None:
+        return True
+    ts = _parse_ts(value)
+    return ts is not None and window[0] <= ts < window[1]
+
+
+def _filter_provider_result(
+    result: Dict[str, Any],
+    *,
+    match_keys: Optional[set[str]] = None,
+    start_window: Optional[Tuple[float, float]] = None,
+) -> Dict[str, Any]:
+    """Filter a full-list provider result after the list call (Stake/Betano)."""
+    out = dict(result or {})
+    events = dict(out.get("events") or {})
+    keys = {str(k) for k in match_keys} if match_keys is not None else None
+    filtered_events: Dict[str, Any] = {}
+    for mk, ev in events.items():
+        mkey = str(mk)
+        if keys is not None and mkey not in keys:
+            continue
+        if not _start_in_window((ev or {}).get("start_time"), start_window):
+            continue
+        filtered_events[mkey] = ev
+    allowed = set(filtered_events)
+
+    def keep(row: Any) -> bool:
+        if not isinstance(row, dict):
+            return False
+        mkey = str(row.get("match_key") or "")
+        if keys is not None and mkey not in keys:
+            return False
+        if mkey in events:
+            return mkey in allowed
+        if start_window is None:
+            return True
+        return _start_in_window(row.get("start_time"), start_window)
+
+    out["events"] = filtered_events
+    out["markets"] = [x for x in (out.get("markets") or []) if keep(x)]
+    out["props"] = [x for x in (out.get("props") or []) if keep(x)]
+    return out
+
+
 def _is_fresh(*timestamps: Any, max_age: Optional[int] = None) -> bool:
     if max_age is None:
         max_age = config.KAMBI_FRESHNESS_SECONDS
@@ -292,10 +347,16 @@ def fetch_kambi_operator(
     book_name: str,
     include_props: bool = True,
     max_prop_events: Optional[int] = None,
+    *,
+    match_keys: Optional[set[str]] = None,
+    scope_start_utc: Any = None,
+    scope_end_utc: Any = None,
 ) -> Dict[str, Any]:
     operator_id, referer = KAMBI_OPERATORS[book_name]
     if max_prop_events is None:
         max_prop_events = config.KAMBI_MAX_PROP_EVENTS
+    start_window = _scope_window(scope_start_utc, scope_end_utc)
+    allowed_keys = {str(k) for k in match_keys} if match_keys is not None else None
     list_url = (
         f"https://us.offering-api.kambicdn.com/offering/v2018/{operator_id}"
         "/listView/basketball/nba/all/all/matches.json"
@@ -348,6 +409,12 @@ def fetch_kambi_operator(
 
         start = ev.get("start", "")
         mkey = make_match_key(home_abbr, away_abbr, _event_date(start))
+        # listView returns the complete NBA listing; filter before any
+        # per-event betoffer detail call (the expensive provider contract).
+        if allowed_keys is not None and mkey not in allowed_keys:
+            continue
+        if not _start_in_window(start, start_window):
+            continue
         state = ev.get("state", "NOT_STARTED")
         events_meta[mkey] = {
             "match_key": mkey,
@@ -360,6 +427,9 @@ def fetch_kambi_operator(
             "is_live": state == "STARTED",
             "sport": "NBA",
             "bookmaker": book_name,
+            "provider_event_id": ev_id,
+            "provider_event_name": ev_name,
+            "provider_event_state": state,
         }
         _event_diag(diag, mkey, ev_name)
 
@@ -638,8 +708,28 @@ def _parse_kambi_betoffer(
                 "under_odds": None,
                 "captured_at": captured_at,
                 "source_format": "threshold_yes_no" if threshold is not None else "over_under",
+                "period": "full_game_including_overtime",
+                "overtime_included": True,
+                "resolution_key": f"{stat_key}|kambi_full_game_including_overtime",
+                "rules_signature": f"{stat_key}|kambi_full_game_including_overtime",
+                "threshold": threshold,
+                "provider_event_id": ev_info.get("provider_event_id"),
+                "provider_event_name": ev_info.get("provider_event_name"),
+                "provider_betoffer_id": bo.get("id"),
+                "provider_market_id": crit.get("id"),
+                "provider_market_label": eng,
+                "provider_player_id": o.get("participantId"),
+                "provider_team_participant_id": o.get("eventParticipantId"),
+                "provider_outcome_ids": {},
+                "provider_side_changed_at": {},
             },
         )
+        rec["provider_outcome_ids"][side] = o.get("id")
+        rec["provider_side_changed_at"][side] = o.get("changedDate") or o.get("timestamp") or o.get("updatedAt") or offer_ts
+        if o.get("participantId") not in (None, ""):
+            rec["provider_player_id"] = o.get("participantId")
+        if o.get("eventParticipantId") not in (None, ""):
+            rec["provider_team_participant_id"] = o.get("eventParticipantId")
         if side == "over":
             rec["over_odds"] = odds
         else:
@@ -1052,7 +1142,13 @@ def fetch_betano_co() -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Orquestacion / closing lines
 # ---------------------------------------------------------------------------
-def fetch_all_colombia(include_props: bool = True, match_keys: Optional[set[str]] = None) -> Dict[str, Any]:
+def fetch_all_colombia(
+    include_props: bool = True,
+    match_keys: Optional[set[str]] = None,
+    *,
+    scope_start_utc: Any = None,
+    scope_end_utc: Any = None,
+) -> Dict[str, Any]:
     all_events: Dict[str, Dict[str, Any]] = {}
     all_markets: List[Dict[str, Any]] = []
     all_props: List[Dict[str, Any]] = []
@@ -1060,10 +1156,18 @@ def fetch_all_colombia(include_props: bool = True, match_keys: Optional[set[str]
     errors: Dict[str, str] = {}
     scraper_stats: Dict[str, Any] = {}
     captured_at = _now_iso()
+    start_window = _scope_window(scope_start_utc, scope_end_utc)
+    allowed_keys = {str(k) for k in match_keys} if match_keys is not None else None
 
     tasks = {
-        "Rushbet": lambda: fetch_kambi_operator("Rushbet", include_props=include_props),
-        "BetPlay": lambda: fetch_kambi_operator("BetPlay", include_props=include_props),
+        "Rushbet": lambda: fetch_kambi_operator(
+            "Rushbet", include_props=include_props, match_keys=allowed_keys,
+            scope_start_utc=scope_start_utc, scope_end_utc=scope_end_utc,
+        ),
+        "BetPlay": lambda: fetch_kambi_operator(
+            "BetPlay", include_props=include_props, match_keys=allowed_keys,
+            scope_start_utc=scope_start_utc, scope_end_utc=scope_end_utc,
+        ),
         "Stake": lambda: fetch_stake_co(),
         "Betano": lambda: fetch_betano_co(),
     }
@@ -1074,6 +1178,12 @@ def fetch_all_colombia(include_props: bool = True, match_keys: Optional[set[str]
             name = fut_map[fut]
             try:
                 res = fut.result()
+                # Kambi was already filtered before detail calls; Stake/Betano
+                # return complete listings and are filtered here without details
+                # beyond their existing provider contract.
+                res = _filter_provider_result(
+                    res, match_keys=allowed_keys, start_window=start_window
+                )
                 for mk, ev in res.get("events", {}).items():
                     _merge_event(all_events, mk, ev)
                 ms = res.get("markets", []) or []

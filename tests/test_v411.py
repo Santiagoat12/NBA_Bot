@@ -186,6 +186,7 @@ def test_partial_close_retries_and_survives_restart(local, monkeypatch):
 
 def test_predictions_immutable_and_idempotent_bets(local):
     c,db=local
+    db.start_trial_once(datetime.now(timezone.utc)-timedelta(hours=1))
     a=analysis(forecast())
     db.record_predictions(a);db.save_snapshot("picks",a)
     p=a["tier_a"][0]
@@ -249,6 +250,7 @@ def test_prediction_results_cannot_be_entered_before_tipoff(local):
 
 def test_later_result_evaluates_first_forecast(local, monkeypatch):
     _,db=local
+    db.start_trial_once(datetime.now(timezone.utc)-timedelta(hours=1))
     a=analysis(forecast());db.record_predictions(a)
     b=analysis(forecast());db.record_predictions(b)
     import storage.predictions as module
@@ -257,11 +259,15 @@ def test_later_result_evaluates_first_forecast(local, monkeypatch):
         def now(cls,tz=None):
             return datetime.now(timezone.utc)+timedelta(hours=3)
     monkeypatch.setattr(module,"datetime",Later)
-    game=dict(match_key=a['tier_a'][0]['match_key'],game_id='test',source='NBA',final=True,
-              start_time=a['tier_a'][0]['start_time'],players={'test player':{'played':True,'stats':{'player_points':25}}})
+    base_game=dict(match_key=a['tier_a'][0]['match_key'],game_id='test',source='NBA',final=True,
+                   start_time=a['tier_a'][0]['start_time'],home='BOS',away='LAL',
+                   home_score=110,away_score=100,
+                   players={'test player':{'played':True,'stats':{'player_points':25}}})
     first=datetime.now(timezone.utc)+timedelta(hours=5)
-    db.observe_result(game['match_key'],game,first)
-    db.observe_result(game['match_key'],game,first+timedelta(minutes=3))
+    nba_game=dict(base_game,source='NBA')
+    espn_game=dict(base_game,source='ESPN',game_id='espn-test')
+    db.observe_result(nba_game['match_key'],nba_game,first)
+    db.observe_result(espn_game['match_key'],espn_game,first+timedelta(seconds=1))
     ident=b["tier_a"][0]["prediction_id"]
     result=db.settle_prediction(ident,25)
     assert result["result"]=="WON"

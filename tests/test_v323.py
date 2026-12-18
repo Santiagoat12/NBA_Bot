@@ -144,7 +144,7 @@ def test_cumulative_risk_consumption():
     assert hybrid_engine._risk_remaining(ctx, "p4", "m4") == 0
 
 
-def test_contrast_errors_do_not_leak_url_or_body(monkeypatch):
+def test_contrast_errors_do_not_leak_url_or_body(tmp_path, monkeypatch):
     class Response:
         ok = False
         status_code = 500
@@ -152,6 +152,7 @@ def test_contrast_errors_do_not_leak_url_or_body(monkeypatch):
 
     monkeypatch.setattr("collectors.odds_api_contrast.requests.get", lambda *a, **k: Response())
     monkeypatch.setattr(config, "ODDS_API_KEY", "SECRET")
+    monkeypatch.setattr(config, "DB_PATH", str(tmp_path / "contrast.sqlite"))
     result = fetch_odds_api_contrast([])
     text = json.dumps(result)
     assert "SECRET" not in text

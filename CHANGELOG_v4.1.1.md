@@ -22,7 +22,7 @@ El ZIP contiene código y pruebas, sin claves ni datos personales.
 
 ```bash
 cd ~/proyectos
-unzip /mnt/c/Users/santi/Downloads/nba-quant-bot-v4.1.1.zip
+unzip ~/Downloads/nba-quant-bot-v4.1.1.zip
 cd nba-quant-bot-v4.1.1
 python3 -m venv .venv
 source .venv/bin/activate

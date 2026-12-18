@@ -30,13 +30,23 @@ def box(status=3):
                          homeTeam=team('BOS',30,'Test Player'),awayTeam=team('LAL',10,'Other Player')))
 
 
-def final_game():return normalize_boxscore(box(),KEY,'0022600001')
+def final_game(source='NBA'):
+    game = normalize_boxscore(box(), KEY, '0022600001')
+    game['source'] = source
+    return game
+
+
+def confirm_both(db, *, now=NOW, nba=None, espn=None):
+    nba = nba or final_game('NBA')
+    espn = espn or final_game('ESPN')
+    assert not db.observe_result(KEY, nba, now)
+    assert db.observe_result(KEY, espn, now + timedelta(seconds=1))
+    return db
 
 
 def db_final(tmp_path):
     db=Database(str(tmp_path/'test.sqlite'))
-    assert not db.observe_result(KEY,final_game(),NOW)
-    assert db.observe_result(KEY,final_game(),NOW+timedelta(minutes=3))
+    confirm_both(db)
     return db
 
 
@@ -79,14 +89,37 @@ def test_dnp_and_unknown_not_losses():
     assert grade_contract(contract(player='Wrong Player'),final_game())['status']=='review'
 
 
-def test_confirmation_survives_restart_and_changes_reset(tmp_path):
-    db=Database(str(tmp_path/'repeat.sqlite'));game=final_game()
-    assert not db.observe_result(KEY,game,NOW)
+def test_confirmation_requires_restart_safe_independent_providers_then_reviews_changes(tmp_path):
+    db=Database(str(tmp_path/'repeat.sqlite'))
+    nba_game=final_game('NBA')
+    espn_game=final_game('ESPN')
+    # A single provider (even stable across restart) never confirms by time.
+    assert not db.observe_result(KEY,nba_game,NOW)
     db=Database(db.db_path)
-    assert not db.observe_result(KEY,game,NOW+timedelta(seconds=10))
-    changed=copy.deepcopy(game);changed['players']['test player']['stats']['player_assists']=6
+    assert not db.observe_result(KEY,nba_game,NOW+timedelta(seconds=10))
+    pending=db._connect().execute(
+        "SELECT state,confirmed,reason FROM result_games WHERE match_key=?",(KEY,)
+    ).fetchone()
+    assert pending['state']=='pending' and pending['confirmed']==0
+    assert 'ESPN' in pending['reason']
+    assert db.observe_result(KEY,espn_game,NOW+timedelta(seconds=20))
+    # A later contradiction flags review and keeps the old confirmed payload.
+    before=db._connect().execute(
+        "SELECT payload_json,digest FROM result_games WHERE match_key=?",(KEY,)
+    ).fetchone()
+    changed=copy.deepcopy(nba_game)
+    changed['players']['test player']['stats']['player_assists']=6
     assert not db.observe_result(KEY,changed,NOW+timedelta(seconds=100))
-    assert db.observe_result(KEY,changed,NOW+timedelta(seconds=230))
+    after=db._connect().execute(
+        "SELECT state,confirmed,payload_json,digest,reason FROM result_games WHERE match_key=?",(KEY,)
+    ).fetchone()
+    assert after['state']=='review' and after['confirmed']==0
+    assert after['payload_json']==before['payload_json'] and after['digest']==before['digest']
+    assert db.official_game(KEY) is None
+    history=db._connect().execute(
+        "SELECT source,COUNT(*) n FROM result_evidence WHERE match_key=? GROUP BY source",(KEY,)
+    ).fetchall()
+    assert {row['source']:row['n'] for row in history}=={'NBA':3,'ESPN':1}
 
 
 def test_auto_settlement_atomic_idempotent_and_audited(tmp_path):
@@ -131,7 +164,7 @@ def test_pause_automatic_settlement(tmp_path):
 def test_trial_persists_freeze_and_expires(tmp_path,monkeypatch):
     db=Database(str(tmp_path/'trial.sqlite'));t=db.start_trial_once(NOW)
     assert Database(db.db_path).start_trial_once(NOW+timedelta(days=4))['ends_at']==t['ends_at']
-    assert db.trial_status(NOW+timedelta(days=14))['state']=='finished'
+    assert db.trial_status(NOW+timedelta(days=14))['state']=='closed'
     monkeypatch.setattr(config,'K_EDGE',3)
     assert db.trial_status(NOW)['state']=='changed'
 
@@ -179,9 +212,25 @@ def test_real_espn_fixture_full_game_and_dnp():
     assert normalize_espn_summary(payload,'CHA_vs_NYK_2026-12-10','401937107') is None
 
 
-def test_espn_result_can_settle_and_records_source(tmp_path):
-    db=Database(str(tmp_path/'espn.sqlite'));g=final_game();g['source']='ESPN'
-    db.observe_result(KEY,g,NOW);db.observe_result(KEY,g,NOW+timedelta(minutes=3))
-    add(db);db.apply_official_result(KEY)
-    assert db.list_bets()[0]['settlement_source']=='ESPN'
+def test_espn_alone_stays_pending_and_both_providers_settle(tmp_path):
+    db=Database(str(tmp_path/'espn.sqlite'))
+    espn=final_game('ESPN')
+    assert not db.observe_result(KEY,espn,NOW)
+    assert not db.observe_result(KEY,espn,NOW+timedelta(minutes=3))
+    pending=db._connect().execute(
+        "SELECT state,confirmed,reason FROM result_games WHERE match_key=?",(KEY,)
+    ).fetchone()
+    assert pending['state']=='pending' and pending['confirmed']==0
+    assert 'NBA' in pending['reason']
+    add(db)
+    assert db.apply_official_result(KEY)['bets']==0
+    assert db.list_bets()[0]['status']=='PENDING'
+    assert db.observe_result(KEY,final_game('NBA'),NOW+timedelta(minutes=4))
+    db.apply_official_result(KEY)
+    assert db.list_bets()[0]['settlement_source']=='NBA'
     assert db.get_bankroll()['current_cop']==30450
+    evidence=db._connect().execute(
+        "SELECT source,payload_sha256,observed_at FROM result_evidence WHERE match_key=? ORDER BY id",(KEY,)
+    ).fetchall()
+    assert {row['source'] for row in evidence}=={'NBA','ESPN'}
+    assert all(row['observed_at'] and row['payload_sha256'] for row in evidence)

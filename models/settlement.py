@@ -8,7 +8,10 @@ def grade_contract(row, game):
     if not game.get("final") or row.get("match_key") != game.get("match_key"):
         return dict(status="review", reason="Sin resultado final coincidente")
     market = row.get("market_code") or row.get("market")
-    side, line = row.get("side"), row.get("line")
+    # Registered terms are frozen at bet creation; prefer them for grading while
+    # keeping compatibility with legacy/test rows that only have ``line``.
+    line = row.get("registered_line") if row.get("registered_line") is not None else row.get("line")
+    side = row.get("side")
     if market and market.startswith("player_"):
         player = normalize_name(canonical_player(row.get("player_key") or row.get("player") or ""))
         entry = game["players"].get(player)

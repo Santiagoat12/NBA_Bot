@@ -12,7 +12,23 @@ _EXCLUDED = {"API_TOKEN", "API_HOST", "API_PORT", "API_BASE_URL", "ALLOWED_HOSTS
              "STATS_TTL_HOURS", "POSITIONS_TTL_DAYS", "ODDS_HISTORY_DAYS",
              "SCRAPER_REQUESTS_PER_SECOND", "SCRAPER_BURST", "SCRAPER_MAX_RETRIES",
              "SCRAPER_BACKOFF_BASE", "SCRAPER_TIMEOUT", "KAMBI_DETAIL_WORKERS",
-             "KAMBI_MAX_PROP_EVENTS", "KAMBI_DEBUG_SAMPLE"}
+             "KAMBI_MAX_PROP_EVENTS", "KAMBI_DEBUG_SAMPLE", "SNAPSHOT_RETENTION_DAYS"}
+
+
+def effective_config_values():
+    """Non-secret effective configuration values covered by the fingerprint."""
+    return {
+        k: v for k, v in vars(config).items()
+        if k.isupper() and not k.startswith("_") and not k.startswith("ODDS_API_") and k not in _EXCLUDED
+        and isinstance(v, (str, int, float, bool, dict, list))
+    }
+
+
+def effective_config_sha256():
+    return hashlib.sha256(
+        json.dumps(effective_config_values(), sort_keys=True, default=str).encode()
+    ).hexdigest()
+
 
 def model_fingerprint():
     root = Path(__file__).resolve().parents[1]
@@ -21,10 +37,7 @@ def model_fingerprint():
         for p in sorted((root / folder).glob("*.py")):
             digest.update(str(p.relative_to(root)).encode())
             digest.update(p.read_bytes())
-    values = {k: v for k, v in vars(config).items()
-              if k.isupper() and not k.startswith("_") and not k.startswith("ODDS_API_") and k not in _EXCLUDED
-              and isinstance(v, (str, int, float, bool, dict, list))}
-    digest.update(json.dumps(values, sort_keys=True, default=str).encode())
+    digest.update(json.dumps(effective_config_values(), sort_keys=True, default=str).encode())
     return digest.hexdigest()
 
 

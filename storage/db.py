@@ -6,12 +6,13 @@ borra ni se recrea ``odds_history`` ni ``bets``.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, time, timezone
+from datetime import datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -21,12 +22,29 @@ from utils.teams import normalize_name
 from storage.predictions import PredictionStore
 from storage.closing import ClosingStore
 from storage.settlement import SettlementStore
+from storage.live_tracking import LiveTrackingStore
 from storage.trial import TrialStore
 
 try:  # pragma: no cover - sqlite3 siempre esta en stdlib
     from sqlite3 import Connection
 except Exception:  # pragma: no cover
     Connection = Any  # type: ignore
+
+
+_IMMUTABLE_SNAPSHOT_KINDS = frozenset({
+    "baseline_seed", "rebaseline_seed", "experiment_seed", "preflight_report",
+    "preflight_report_original", "legacy_trial_archive", "analysis_run_manifest",
+})
+
+
+def _as_utc(value: str) -> Optional[datetime]:
+    try:
+        parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 class ExposureLimitError(ValueError):
@@ -85,7 +103,7 @@ def _json_map(raw: Any) -> Dict[str, float]:
     return out
 
 
-class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
+class Database(PredictionStore, ClosingStore, SettlementStore, LiveTrackingStore, TrialStore):
     def __init__(self, db_path: str = config.DB_PATH):
         self.db_path = db_path
         os.makedirs(os.path.dirname(db_path) or ".", exist_ok=True)
@@ -138,6 +156,22 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
                 );
                 CREATE INDEX IF NOT EXISTS idx_snapshots_kind_time
                     ON snapshots(kind, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS colombia_raw (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    captured_at TEXT NOT NULL,
+                    source TEXT NOT NULL DEFAULT 'fetch_all_colombia',
+                    payload_sha256 TEXT NOT NULL,
+                    payload_json TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_colombia_raw_time
+                    ON colombia_raw(captured_at DESC, id DESC);
+                CREATE TRIGGER IF NOT EXISTS colombia_raw_no_update
+                BEFORE UPDATE ON colombia_raw
+                BEGIN SELECT RAISE(ABORT, 'colombia_raw is immutable'); END;
+                CREATE TRIGGER IF NOT EXISTS colombia_raw_no_delete
+                BEFORE DELETE ON colombia_raw
+                BEGIN SELECT RAISE(ABORT, 'colombia_raw is immutable'); END;
 
                 CREATE TABLE IF NOT EXISTS odds_history (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -219,6 +253,7 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
             self._ensure_column(conn, "bets", "clv_basis", "TEXT")
             self._init_prediction_schema(conn)
             self._init_result_schema(conn)
+            self._init_live_tracking_schema(conn)
             self._init_trial_schema(conn)
 
             # Migraciones idempotentes sobre instalaciones v2.2.
@@ -261,6 +296,42 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
                     ON bets(player, status);
                 CREATE INDEX IF NOT EXISTS idx_bets_market
                     ON bets(market_code, status);
+
+                DROP TRIGGER IF EXISTS snapshots_seed_no_update;
+                CREATE TRIGGER snapshots_seed_no_update
+                BEFORE UPDATE ON snapshots
+                WHEN OLD.kind IN ('baseline_seed', 'rebaseline_seed', 'experiment_seed', 'preflight_report', 'preflight_report_original', 'legacy_trial_archive', 'analysis_run_manifest')
+                  AND (
+                      NEW.id IS NOT OLD.id
+                      OR NEW.kind IS NOT OLD.kind
+                      OR NEW.payload_json IS NOT OLD.payload_json
+                  )
+                BEGIN SELECT RAISE(ABORT, 'seed snapshot content is immutable'); END;
+
+                DROP TRIGGER IF EXISTS snapshots_protected_no_delete;
+                CREATE TRIGGER snapshots_protected_no_delete
+                BEFORE DELETE ON snapshots
+                BEGIN
+                    SELECT RAISE(ABORT, 'protected snapshot cannot be deleted')
+                    WHERE OLD.kind IN ('baseline_seed', 'rebaseline_seed', 'experiment_seed', 'preflight_report', 'preflight_report_original', 'legacy_trial_archive', 'analysis_run_manifest')
+                       OR EXISTS (SELECT 1 FROM predictions WHERE data_snapshot_id = OLD.id)
+                       OR EXISTS (SELECT 1 FROM prediction_observations WHERE data_snapshot_id = OLD.id)
+                       OR EXISTS (SELECT 1 FROM prediction_lineage WHERE snapshot_id = OLD.id)
+                       OR EXISTS (
+                           SELECT 1 FROM trial_run
+                           WHERE data_snapshot_id = OLD.id OR preflight_snapshot_id = OLD.id
+                              OR preflight_original_snapshot_id = OLD.id
+                              OR preflight_revalidated_snapshot_id = OLD.id
+                              OR legacy_archive_snapshot_id = OLD.id
+                       )
+                       OR EXISTS (
+                           SELECT 1 FROM trial_history
+                           WHERE data_snapshot_id = OLD.id OR rebaseline_snapshot_id = OLD.id
+                              OR preflight_snapshot_id = OLD.id
+                              OR preflight_original_snapshot_id = OLD.id
+                              OR preflight_revalidated_snapshot_id = OLD.id
+                       );
+                END;
                 """
             )
 
@@ -285,34 +356,187 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
             conn.close()
 
     # ------------------------------------------------------------------
-    # Snapshots
+    # Snapshots / linaje
     # ------------------------------------------------------------------
-    def save_snapshot(self, kind: str, payload: Any) -> None:
+    @staticmethod
+    def _referenced_snapshot_ids(conn: sqlite3.Connection) -> set[int]:
+        referenced: set[int] = set()
+        for table, column in (
+            ("predictions", "data_snapshot_id"),
+            ("prediction_observations", "data_snapshot_id"),
+            ("prediction_lineage", "snapshot_id"),
+            ("trial_run", "data_snapshot_id"),
+            ("trial_run", "preflight_snapshot_id"),
+            ("trial_run", "preflight_original_snapshot_id"),
+            ("trial_run", "preflight_revalidated_snapshot_id"),
+            ("trial_run", "legacy_archive_snapshot_id"),
+            ("trial_history", "preflight_snapshot_id"),
+            ("trial_history", "preflight_original_snapshot_id"),
+            ("trial_history", "preflight_revalidated_snapshot_id"),
+        ):
+            columns = {row[1] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if column not in columns:
+                continue
+            for row in conn.execute(
+                f"SELECT DISTINCT {column} FROM {table} WHERE {column} IS NOT NULL"
+            ).fetchall():
+                try:
+                    referenced.add(int(row[0]))
+                except (TypeError, ValueError):
+                    continue
+        tables = {
+            str(r[0]) for r in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if "analysis_run_snapshot_refs" in tables:
+            for row in conn.execute(
+                "SELECT DISTINCT snapshot_id FROM analysis_run_snapshot_refs WHERE snapshot_id IS NOT NULL"
+            ).fetchall():
+                try:
+                    referenced.add(int(row[0]))
+                except (TypeError, ValueError):
+                    continue
+        if "observation_lineage" in tables:
+            for column in ("manifest_snapshot_id", "picks_snapshot_id", "data_snapshot_id"):
+                for row in conn.execute(
+                    f"SELECT DISTINCT {column} FROM observation_lineage WHERE {column} IS NOT NULL"
+                ).fetchall():
+                    try:
+                        referenced.add(int(row[0]))
+                    except (TypeError, ValueError):
+                        continue
+        return referenced
+
+    @classmethod
+    def _prune_snapshots(cls, conn: sqlite3.Connection, now: datetime) -> int:
+        """Retencion por ventana temporal, nunca por conteo fijo.
+
+        Protege snapshots inmutables y cualquier snapshot referenciado por
+        predicciones, observaciones rechazadas o experimentos.
+        """
+        try:
+            days = float(getattr(config, "SNAPSHOT_RETENTION_DAYS", 30))
+        except (TypeError, ValueError):
+            days = 30.0
+        if not math.isfinite(days) or days < 0:
+            return 0
+        cutoff = now - timedelta(days=days)
+        referenced = cls._referenced_snapshot_ids(conn)
+        to_delete: List[int] = []
+        for row in conn.execute("SELECT id, kind, created_at FROM snapshots").fetchall():
+            snapshot_id = int(row["id"])
+            if snapshot_id in referenced or row["kind"] in _IMMUTABLE_SNAPSHOT_KINDS:
+                continue
+            created = _as_utc(row["created_at"])
+            if created is None:
+                # Ante fecha ilegible se conserva: nunca borrar evidencia dudosa.
+                continue
+            if created < cutoff:
+                to_delete.append(snapshot_id)
+        if to_delete:
+            conn.executemany("DELETE FROM snapshots WHERE id = ?", [(i,) for i in to_delete])
+        return len(to_delete)
+
+    def save_snapshot(self, kind: str, payload: Any) -> int:
+        now = datetime.now(timezone.utc)
         with self._transaction() as conn:
-            conn.execute(
+            cur = conn.execute(
                 "INSERT INTO snapshots (created_at, kind, payload_json) VALUES (?, ?, ?)",
-                (_utc_now(), kind, json.dumps(payload, ensure_ascii=False, default=str)),
+                (now.isoformat(), kind, json.dumps(payload, ensure_ascii=False, default=str)),
             )
-            conn.execute(
-                """
-                DELETE FROM snapshots
-                WHERE kind = ? AND id NOT IN (
-                    SELECT id FROM snapshots WHERE kind = ? ORDER BY id DESC LIMIT 30
-                )
-                """,
-                (kind, kind),
-            )
+            snapshot_id = int(cur.lastrowid)
+            self._prune_snapshots(conn, now)
+            return snapshot_id
 
     def get_latest_snapshot(self, kind: str) -> Optional[Dict[str, Any]]:
         conn = self._connect()
         try:
             row = conn.execute(
-                "SELECT created_at, payload_json FROM snapshots WHERE kind = ? ORDER BY id DESC LIMIT 1",
+                "SELECT id, created_at, payload_json FROM snapshots WHERE kind = ? ORDER BY id DESC LIMIT 1",
                 (kind,),
             ).fetchone()
             if not row:
                 return None
-            return {"created_at": row["created_at"], "data": json.loads(row["payload_json"])}
+            return {"id": int(row["id"]), "created_at": row["created_at"], "data": json.loads(row["payload_json"])}
+        finally:
+            conn.close()
+
+    def get_snapshot(self, snapshot_id: int) -> Optional[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                "SELECT id, kind, created_at, payload_json FROM snapshots WHERE id = ?",
+                (int(snapshot_id),),
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "id": int(row["id"]),
+                "kind": row["kind"],
+                "created_at": row["created_at"],
+                "data": json.loads(row["payload_json"]),
+            }
+        finally:
+            conn.close()
+
+    def save_colombia_raw(
+        self, payload: Any, captured_at: Optional[str] = None, source: str = "fetch_all_colombia"
+    ) -> int:
+        """Guarda el payload crudo en una tabla append-only con commit propio.
+
+        La transaccion dedicada se confirma al salir del contexto antes de que
+        el llamador enriquezca o reconcilie el payload en memoria. Si el
+        refresco falla despues, la evidencia cruda permanece persistida.
+        """
+        stamp = captured_at or _utc_now()
+        payload_json = json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str)
+        digest = hashlib.sha256(payload_json.encode("utf-8")).hexdigest()
+        with self._transaction() as conn:
+            cur = conn.execute(
+                """INSERT INTO colombia_raw (captured_at, source, payload_sha256, payload_json)
+                   VALUES (?, ?, ?, ?)""",
+                (stamp, source, digest, payload_json),
+            )
+            return int(cur.lastrowid)
+
+    def get_latest_colombia_raw(self) -> Optional[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            row = conn.execute(
+                """SELECT id, captured_at, source, payload_sha256, payload_json
+                   FROM colombia_raw ORDER BY id DESC LIMIT 1"""
+            ).fetchone()
+            if not row:
+                return None
+            return {
+                "id": int(row["id"]),
+                "captured_at": row["captured_at"],
+                "source": row["source"],
+                "payload_sha256": row["payload_sha256"],
+                "data": json.loads(row["payload_json"]),
+            }
+        finally:
+            conn.close()
+
+    def list_colombia_raw(self, limit: int = 20) -> List[Dict[str, Any]]:
+        conn = self._connect()
+        try:
+            rows = conn.execute(
+                """SELECT id, captured_at, source, payload_sha256, payload_json
+                   FROM colombia_raw ORDER BY id DESC LIMIT ?""",
+                (max(1, min(int(limit), 500)),),
+            ).fetchall()
+            return [
+                {
+                    "id": int(row["id"]),
+                    "captured_at": row["captured_at"],
+                    "source": row["source"],
+                    "payload_sha256": row["payload_sha256"],
+                    "data": json.loads(row["payload_json"]),
+                }
+                for row in rows
+            ]
         finally:
             conn.close()
 
@@ -463,6 +687,11 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
         operation_id: Optional[str] = None,
         prediction_id: Optional[str] = None,
         execution_context: Optional[Dict[str, Any]] = None,
+        tracking_scope: Optional[str] = None,
+        compatibility_status: Optional[str] = None,
+        compatibility_reason: Optional[str] = None,
+        bet_identity: Optional[Dict[str, Any]] = None,
+        bet_rules: Optional[Dict[str, Any]] = None,
     ) -> int:
         odds = float(odds)
         stake = float(stake_cop)
@@ -475,6 +704,14 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
             raise ValueError("Tier debe ser A, B o C")
         player_key = normalize_name(canonical_player(player)) if player else ""
         market_key = market_code or market
+        scope_value = str(tracking_scope or config.LIVE_TRACKING_SCOPE).strip() or "legacy_imported"
+        compat = str(
+            compatibility_status
+            if compatibility_status is not None
+            else ("compatible" if scope_value == config.LIVE_TRACKING_SCOPE else "unverified")
+        ).strip().lower()
+        if compat not in ("compatible", "review", "incompatible", "unverified"):
+            compat = "review"
 
         with self._transaction() as conn:
             request_hash = self._bet_request_hash(dict(match_name=match_name, bookmaker=bookmaker, market=market,
@@ -529,16 +766,19 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
             if not math.isfinite(stake * odds):
                 raise ValueError("Importe o retorno fuera de rango")
             potential = round(stake * odds, 2)
+            registered_at = _utc_now()
             cur = conn.execute(
                 """
                 INSERT INTO bets
                     (created_at, match_name, bookmaker, market, selection, tier, odds,
                      stake_cop, potential_return_cop, status, match_key, market_code,
-                     player, side, line)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?)
+                     player, side, line, tracking_scope, compatibility_status,
+                     compatibility_reason, bet_identity_json, bet_rules_json,
+                     registered_odds, registered_line, registered_stake_cop, registered_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    _utc_now(),
+                    registered_at,
                     match_name,
                     bookmaker,
                     market,
@@ -552,6 +792,15 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
                     player,
                     side,
                     line,
+                    scope_value,
+                    compat,
+                    (str(compatibility_reason) if compatibility_reason else None),
+                    json.dumps(bet_identity or {}, ensure_ascii=False, default=str),
+                    json.dumps(bet_rules or {}, ensure_ascii=False, default=str),
+                    odds,
+                    line,
+                    stake,
+                    registered_at,
                 ),
             )
             bet_id = int(cur.lastrowid)
@@ -559,9 +808,30 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
                          (operation_id, request_hash, prediction_id, int(not enforce_limits),
                           json.dumps(execution_context or {},ensure_ascii=False), bet_id))
             if (execution_context or {}).get('auto_settle'):
-                if not match_key or not (market_code or '').startswith('player_') and market_code not in ('moneyline','spread','total'):
-                    raise ValueError('Cierre automático requiere contrato NBA simple identificado')
-                conn.execute("UPDATE bets SET auto_settle=1,settlement_note='Esperando resultado NBA final' WHERE id=?", (bet_id,))
+                simple_supported = bool(
+                    match_key and (
+                        (market_code or '').startswith('player_')
+                        or market_code in ('moneyline', 'spread', 'total')
+                    )
+                )
+                if compat != 'compatible' or scope_value != config.LIVE_TRACKING_SCOPE:
+                    note = "Cierre automático no activado: " + (
+                        compatibility_reason or "registro no verificado para cierre local"
+                    )
+                    conn.execute(
+                        "UPDATE bets SET auto_settle=0, settlement_note=? WHERE id=?",
+                        (note[:300], bet_id),
+                    )
+                elif not simple_supported:
+                    conn.execute(
+                        "UPDATE bets SET auto_settle=0, settlement_note=? WHERE id=?",
+                        ("Cierre automático no activado: mercado o combinada no soportada; revisar", bet_id),
+                    )
+                else:
+                    conn.execute(
+                        "UPDATE bets SET auto_settle=1, settlement_note=? WHERE id=?",
+                        ("Esperando resultado NBA final R8; registro local", bet_id),
+                    )
 
             if player_key:
                 player_map[player_key] = round(player_map.get(player_key, 0.0) + stake, 2)
@@ -617,7 +887,14 @@ class Database(PredictionStore, ClosingStore, SettlementStore, TrialStore):
             if official_evidence:
                 from models.settlement import grade_contract
                 proof = conn.execute("SELECT payload_json FROM result_games WHERE match_key=? AND confirmed=1 AND state='confirmed'", (row['match_key'],)).fetchone()
-                if not row['auto_settle'] or not proof:
+                row_scope = str(row["tracking_scope"] or "legacy_imported") if "tracking_scope" in row.keys() else "legacy_imported"
+                row_compat = str(row["compatibility_status"] or "unverified") if "compatibility_status" in row.keys() else "unverified"
+                if (
+                    row_scope != config.LIVE_TRACKING_SCOPE
+                    or row_compat != "compatible"
+                    or not row['auto_settle']
+                    or not proof
+                ):
                     return None
                 game = json.loads(proof[0])
                 grade = grade_contract(dict(row), game)

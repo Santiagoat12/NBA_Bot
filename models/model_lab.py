@@ -8,6 +8,7 @@ import config
 from models.distributions import (over_under_probability, poisson_over_under,
     negative_binomial_over_under, truncated_normal_over_under, _projected_empirical, _finish)
 from models.quant_v4 import _filter_clean_minute_pairs, project_minutes_and_rate
+from models.validation import HOLDOUT_SPLIT, SELECTION_SPLITS, require_selection_split
 from utils.model_identity import model_fingerprint
 
 MARKETS=("player_points","player_rebounds","player_assists","player_threes",
@@ -63,6 +64,31 @@ def metrics(p,y):
         accuracy_pct=float(np.mean((p>=.5)==y))*100,ece=ece)
 
 
+def select_ensemble_parameters(training_metrics, *, selection_split="train"):
+    """Fit candidate selection + weights using an allowed selection split only.
+
+    ``test`` is a one-shot holdout: passing it here raises instead of silently
+    optimizing on the final evaluation block (R4). Only ``train``/``val`` are
+    accepted; model_lab's chronological training block is a subset of them.
+    """
+    require_selection_split(selection_split)
+    contenders = sorted(
+        (n for n in CANDIDATES if n != "current"),
+        key=lambda n: training_metrics[n]["log_loss"],
+    )[:2]
+    values = np.exp(-8 * np.array([training_metrics[n]["log_loss"] for n in contenders]))
+    proposed = {"current": .6}
+    proposed.update({n: .4 * float(w / values.sum()) for n, w in zip(contenders, values)})
+    return {"selected_candidates": contenders, "proposed_weights": proposed}
+
+
+def select_ensemble_weights(training_metrics, *, selection_split="train"):
+    """Compat helper returning only the fitted weights."""
+    return select_ensemble_parameters(
+        training_metrics, selection_split=selection_split
+    )["proposed_weights"]
+
+
 def train_registry(player_stats,max_players=150):
     entries=[e for e in player_stats.values() if isinstance(e,dict) and len(e.get("minutes_logs") or [])>=7
              and len(e.get("game_dates") or [])==len(e.get("minutes_logs") or [])]
@@ -114,10 +140,8 @@ def train_registry(player_stats,max_players=150):
         ytrain=[r["y"] for r in train];ytest=[r["y"] for r in test]
         training={name:metrics([r["probs"][name] for r in train],ytrain) for name in CANDIDATES}
         # Selection and weights use training days only, with 60% shrinkage to the incumbent.
-        contenders=sorted((n for n in CANDIDATES if n!="current"),key=lambda n:training[n]["log_loss"])[:2]
-        values=np.exp(-8*np.array([training[n]["log_loss"] for n in contenders]))
-        proposed={"current":.6}
-        proposed.update({n:.4*float(w/values.sum()) for n,w in zip(contenders,values)})
+        selection=select_ensemble_parameters(training, selection_split="train")
+        proposed=selection["proposed_weights"]
         ensemble=[sum(w*r["probs"][n] for n,w in proposed.items()) for r in test]
         results={name:metrics([r["probs"][name] for r in test],ytest) for name in CANDIDATES}
         results["ensemble"]=metrics(ensemble,ytest)
@@ -140,6 +164,8 @@ def train_registry(player_stats,max_players=150):
         report[stat]=dict(train_n=len(train),test_n=len(test),train_through=cutoff,
             test_from=min(r["date"] for r in test),test_through=max(r["date"] for r in test),
             test_days=len(groups),candidate_metrics=results,training_metrics=training,
+            selection_split="train",evaluation_split="test",
+            selected_candidates=selection["selected_candidates"],
             proposed_weights=proposed,active_weights=proposed if accepted else {"current":1.0},
             brier_gain_ci=ci,ensemble_promoted=accepted,
             status="Ensamble supera al actual en evaluación temporal" if accepted else
@@ -148,4 +174,6 @@ def train_registry(player_stats,max_players=150):
     return dict(version=config.VERSION,fingerprint=model_fingerprint(),
         trained_at=datetime.now(timezone.utc).isoformat(),players=len(entries[:max_players]),
         markets=report,labels=LABELS,selection_protocol="Pesos en 60% de jornadas; evaluación en el 40% posterior",
+        selection_splits=list(SELECTION_SPLITS),holdout_split=HOLDOUT_SPLIT,
+        test_used_for_hyperparameter_selection=False,
         warning="La comparación retrospectiva no reemplaza la validación prospectiva ni demuestra ROI.")

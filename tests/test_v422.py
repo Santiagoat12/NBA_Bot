@@ -87,12 +87,17 @@ def test_under_only_market_is_evaluated_but_review_only(monkeypatch):
 
 
 def test_refresh_applies_schedule_consensus_before_analysis(tmp_path,monkeypatch):
+    from datetime import datetime,timedelta,timezone
+    from zoneinfo import ZoneInfo
     from storage.db import Database
     from api import server
     from collectors import schedule_consensus
     db=Database(str(tmp_path/"integration.sqlite"));monkeypatch.setattr(server,"db",db)
     for kind,data in [("player_stats",{"a":{"game_logs":{"player_points":[1,2,3,4,5]}}}),("team_metrics",{"PHI":{}}),("player_std",{"a":{}})]:db.save_snapshot(kind,data)
-    raw={"events":{"M":{"start_time":"2099-01-10T23:00:00Z"}},"props":[],"markets":[]}
+    now=datetime.now(timezone.utc)
+    start_dt=now+timedelta(hours=2)
+    raw={"events":{"M":{"start_time":start_dt.isoformat()}},"props":[],"markets":[]}
+    scope_day="today" if start_dt.astimezone(ZoneInfo("America/Bogota")).date()==now.astimezone(ZoneInfo("America/Bogota")).date() else "tomorrow"
     monkeypatch.setattr(server,"fetch_all_colombia",lambda **kwargs:raw)
     monkeypatch.setattr(server,"fetch_nba_injuries",lambda **kwargs:{})
     monkeypatch.setattr(server,"fetch_back_to_back_teams",lambda *a,**k:{})
@@ -104,5 +109,5 @@ def test_refresh_applies_schedule_consensus_before_analysis(tmp_path,monkeypatch
         assert kwargs["colombia_data"]["events"]["M"]["external_context"]["source"]=="NBA"
         return dict(summary={"version":config.VERSION},tier_a=[],tier_b=[],tier_c=[],parlays=[])
     monkeypatch.setattr(server,"run_full_analysis",analyze)
-    result=server.perform_refresh(False)
+    result=server.perform_refresh(False,scope_day=scope_day)
     assert result["ok"] and called==[True]

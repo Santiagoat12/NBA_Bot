@@ -1,5 +1,5 @@
 const assert=require('node:assert/strict');
-const {dayKey,matches}=require('../api/static/pick_schedule.js');
+const {dayKey,scopeDayKey,matches}=require('../api/static/pick_schedule.js');
 const now=Date.parse('2026-12-03T04:49:00Z');
 assert.equal(dayKey(now),'2026-12-02');
 assert.equal(dayKey('2026-12-03T05:00:00Z'),'2026-12-03');
@@ -13,4 +13,13 @@ assert.equal(matches({start_time:'bad'},'all',now),false);
 assert.equal(matches({...future,is_live:true},'all',now),false);
 assert.equal(matches({...future,game_state:'post'},'all',now),false);
 assert.equal(matches({start_time:'2026-12-03T04:50:00Z'},'today',now),true);
-console.log('11 schedule assertions passed');
+// Fase 17: explicit Hoy/Mañana scope in America/Bogota (near local midnight UTC).
+assert.equal(scopeDayKey('today',now),'2026-12-02');
+assert.equal(scopeDayKey('tomorrow',now),'2026-12-03');
+const tomorrowEvent={start_time:'2026-12-04T02:30:00Z'};
+assert.equal(matches(tomorrowEvent,'today',now),false);
+assert.equal(matches(tomorrowEvent,'tomorrow',now),true);
+assert.equal(matches(tomorrowEvent,'2026-12-03',now),true);
+assert.equal(matches(future,'tomorrow',now),false);
+assert.equal(matches({start_time:'bad'},'tomorrow',now),false);
+console.log('17 schedule assertions passed');

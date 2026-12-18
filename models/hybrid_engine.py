@@ -243,6 +243,27 @@ def _canonical_key(name: str) -> str:
     return normalize_name(canon)
 
 
+def _resolve_exact_player_entry(
+    player_stats: Dict[str, Dict[str, Any]],
+    raw_name: str,
+) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+    """Exact canonical-key identity lookup (never fuzzy as sole evidence)."""
+    if not isinstance(player_stats, dict) or not raw_name:
+        return None, None
+    key = normalize_name(canonical_player(str(raw_name).strip()))
+    if not key:
+        return None, None
+    if key in player_stats and isinstance(player_stats[key], dict):
+        return key, player_stats[key]
+    for stats_key, entry in player_stats.items():
+        if not isinstance(entry, dict):
+            continue
+        display = entry.get("player") or stats_key
+        if normalize_name(canonical_player(str(display))) == key:
+            return str(stats_key), entry
+    return None, None
+
+
 def _mark_multi_player_options(picks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     counts = Counter(
         p.get("canonical_player") or _canonical_key(p.get("player", ""))
@@ -794,7 +815,17 @@ def evaluate_player_props(
             funnel.live_skipped += 1
             funnel.reject(raw_key, "live")
             continue
-        matched_key, _entry = resolve_player_entry(player_stats, p.get("player", ""))
+        if p.get("duplicate_conflict"):
+            funnel.reject(raw_key, "duplicate_conflict:" + str(p.get("duplicate_conflict")))
+            continue
+        identity_status = str(p.get("identity_status") or "").strip().lower()
+        if p.get("identity_eligible") is False or (
+            identity_status and identity_status != "verified"
+        ):
+            identity_reason = str(p.get("identity_reason") or identity_status or "identity_unverified")
+            funnel.reject(raw_key, f"identity_{identity_status or 'unknown'}:{identity_reason}")
+            continue
+        matched_key, _entry = _resolve_exact_player_entry(player_stats, p.get("player", ""))
         if not matched_key:
             funnel.reject(raw_key, "no_stats_match")
             funnel.add_unmatched(p.get("player", ""), p.get("bookmaker", "?"))
@@ -926,6 +957,11 @@ def evaluate_player_props(
         min_summary = f"Min: Temp {min_s:.1f} | L10 {min_l10:.1f} ({gp_l10}j) | L5 {min_l5:.1f} ({gp_l5}j){min_tag}"
 
         player_team = pstat.get("team", "")
+        identity_team = str(sample_e.get("identity_player_team") or "").strip().upper()
+        if identity_team and player_team and identity_team != str(player_team).strip().upper():
+            for key in keys:
+                funnel.reject(key, "identity_contradictory:player_team_changed")
+            continue
         opp_team = ""
         is_home = False
         if player_team and player_team == sample_e.get("home_abbr"):
@@ -1106,10 +1142,23 @@ def evaluate_player_props(
             tier = classify_tier(p_final, odds, ev)
             audit=funnel.candidate(dict(match_key=mkey,player=sample_e["player"],market=stat_key,
                 line=line,line_label=line_label,side=side_code,odds=round(odds,3),bookmaker=best["book"],
-                projection=round(proj,2),prob_pct=round(p_final*100,1),ev_pct=round(ev*100,2),
+                projection=round(proj,2),prob_pct=round(p_final*100,1),
+                raw_probability=round(float(p_stat),6),calibrated_probability=round(float(p_final),6),
+                stats_prob_pct=round(float(p_stat)*100,1),market_prob_pct=round(float(p_mkt)*100,1),
+                ev_pct=round(ev*100,2),
                 recent_form=form,rotation_review=rotation["needs_review"],
                 rotation_advisory=rotation.get("advisory_note") or "",
-                rotation_reason=rotation["reason"],reason="below_threshold" if not tier else "evaluating"))
+                rotation_reason=rotation["reason"],reason="below_threshold" if not tier else "evaluating",
+                identity_status=identity_status or "verified_by_exact_roster",
+                identity_reason=sample_e.get("identity_reason"),
+                identity_evidence=sample_e.get("identity_evidence") or {},
+                identity_player_team=sample_e.get("identity_player_team") or player_team,
+                identity_player_id=sample_e.get("identity_player_id") or pstat.get("player_id"),
+                canonical_offer_id=sample_e.get("canonical_offer_id"),
+                source_row_indexes=list(sample_e.get("source_row_indexes") or []),
+                source_rows=list(sample_e.get("source_rows") or []),
+                rules_signature=sample_e.get("rules_signature"),
+                duplicate_group_size=sample_e.get("duplicate_group_size")))
             if not tier:
                 continue
 
@@ -1242,6 +1291,15 @@ def evaluate_player_props(
                     "warnings": warnings + side_warnings,
                     "is_home": is_home,
                     "player_team": player_team,
+                    "player_id": pstat.get("player_id"),
+                    "identity_status": identity_status or "verified_by_exact_roster",
+                    "identity_reason": sample_e.get("identity_reason"),
+                    "identity_evidence": sample_e.get("identity_evidence") or {},
+                    "canonical_offer_id": sample_e.get("canonical_offer_id"),
+                    "source_row_indexes": list(sample_e.get("source_row_indexes") or []),
+                    "source_rows": list(sample_e.get("source_rows") or []),
+                    "rules_signature": sample_e.get("rules_signature"),
+                    "duplicate_group_size": sample_e.get("duplicate_group_size"),
                     "opp_team": opp_team,
                     "player_pos": player_pos,
                     "spread": spread,
@@ -1406,6 +1464,16 @@ def evaluate_player_props(
                 "canonical_player": canonical_player(sample_e["player"]),
                 "player_id": pstat.get("player_id"),
                 "team": cand["player_team"],
+                "identity_status": cand["identity_status"],
+                "identity_reason": cand["identity_reason"],
+                "identity_evidence": cand["identity_evidence"],
+                "source_refs": {
+                    "canonical_offer_id": cand["canonical_offer_id"],
+                    "source_row_indexes": cand["source_row_indexes"],
+                    "source_rows": cand["source_rows"],
+                    "rules_signature": cand["rules_signature"],
+                    "duplicate_group_size": cand["duplicate_group_size"],
+                },
                 "position": cand["player_pos"],
                 "line": cand["line"],
                 "line_label": disp_line_label,
@@ -1738,6 +1806,7 @@ def run_full_analysis(
     player_std: Optional[Dict[str, Dict[str, Any]]] = None,
     risk_context: Optional[Dict[str, Any]] = None,
     model_registry: Optional[Dict[str, Any]] = None,
+    analysis_time: Optional[datetime] = None,
 ) -> Dict[str, Any]:
     funnel = Funnel()
     started = time.perf_counter()
@@ -1861,7 +1930,9 @@ def run_full_analysis(
         },
         "funnel": funnel_data,
         "unmatched_players": funnel_data["unmatched_players"],
-        "slate_coverage": build_slate_coverage(colombia_data,funnel_data,all_picks,injuries),
+        "slate_coverage": build_slate_coverage(
+            colombia_data, funnel_data, all_picks, injuries, now=analysis_time
+        ),
         "candidate_audit": funnel.candidates,
         "tier_a": tier_a,
         "tier_b": tier_b,
