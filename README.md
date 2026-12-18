@@ -173,10 +173,15 @@ se imprimen ni se guardan en logs/capturas/repositorio.
   `ENABLE_AUTO_SETTLEMENT`, `SETTLEMENT_POLL_SECONDS`,
   `ENABLE_CLOSING_SCHEDULER`, `CLOSING_LOOKAHEAD_MIN`,
   `CLOSING_POLL_SECONDS`, `ENABLE_GAME_PICKS`, `ENABLE_TRACKING_STATS`,
-  `TIMEZONE`. En `.env.example` los tres schedulers quedan en `false`; el
-  valor por defecto del código si faltan variables es `true` para
-  `AUTO_REFRESH`, `ENABLE_AUTO_SETTLEMENT` y `ENABLE_CLOSING_SCHEDULER`, por lo
-  que conviene revisar `.env` antes de ejecutar en local.
+  `TIMEZONE`. Tanto `.env.example` como los valores por defecto del código si
+  faltan variables son `false` para `AUTO_REFRESH`,
+  `ENABLE_AUTO_SETTLEMENT` y `ENABLE_CLOSING_SCHEDULER` (cambio de defaults en
+  commit separado): arrancar sin `.env` ya no inicia refresco periódico,
+  consulta periódica de resultados ni captura de líneas de cierre. Para
+  habilitarlos hay que definirlos explícitamente en `true`; estas tres
+  variables están excluidas del fingerprint, por lo que el cambio de defaults
+  no altera la identidad del modelo, y los `.env` existentes con valores
+  explícitos conservan su comportamiento.
 - **Riesgo/registro local**: `INITIAL_BANKROLL_COP`, `MAX_STAKE_PCT`,
   `MIN_STAKE_COP`, `MAX_DAILY_EXPOSURE_PCT`, `MAX_PLAYER_EXPOSURE_PCT`,
   `MAX_MARKET_EXPOSURE_PCT`, `MAX_PARLAY_ODDS`, `KELLY_A/B/C`,

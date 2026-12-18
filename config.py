@@ -12,7 +12,7 @@ load_dotenv()
 
 VERSION = "4.3.0"
 TRIAL_DAYS = 14
-ENABLE_AUTO_SETTLEMENT = os.getenv("ENABLE_AUTO_SETTLEMENT", "true").lower() in {"1", "true", "yes", "on"}
+ENABLE_AUTO_SETTLEMENT = os.getenv("ENABLE_AUTO_SETTLEMENT", "false").lower() in {"1", "true", "yes", "on"}
 SETTLEMENT_POLL_SECONDS = max(60, int(os.getenv("SETTLEMENT_POLL_SECONDS", "300")))
 SETTLEMENT_CONFIRM_SECONDS = 120
 SETTLEMENT_MAX_GAMES = 12
@@ -76,7 +76,7 @@ API_BASE_URL = os.getenv("API_BASE_URL", f"http://{API_HOST}:{API_PORT}")
 # ---------------------------------------------------------------------------
 DB_PATH = os.getenv("DB_PATH", "data/nba_quant_v3.sqlite")
 REFRESH_INTERVAL_MIN = int(os.getenv("REFRESH_INTERVAL_MIN", "20"))
-AUTO_REFRESH = os.getenv("AUTO_REFRESH", "true").lower() in {"1", "true", "yes", "on"}
+AUTO_REFRESH = os.getenv("AUTO_REFRESH", "false").lower() in {"1", "true", "yes", "on"}
 STATS_TTL_HOURS = float(os.getenv("STATS_TTL_HOURS", "6"))
 POSITIONS_TTL_DAYS = int(os.getenv("POSITIONS_TTL_DAYS", "30"))
 ODDS_HISTORY_DAYS = int(os.getenv("ODDS_HISTORY_DAYS", "30"))
@@ -85,7 +85,7 @@ ODDS_HISTORY_DAYS = int(os.getenv("ODDS_HISTORY_DAYS", "30"))
 SNAPSHOT_RETENTION_DAYS = int(os.getenv("SNAPSHOT_RETENTION_DAYS", "30"))
 PICKS_MAX_AGE_MIN = int(os.getenv("PICKS_MAX_AGE_MIN", "30"))
 ENABLE_GAME_PICKS = os.getenv("ENABLE_GAME_PICKS", "false").lower() in {"1", "true", "yes", "on"}
-ENABLE_CLOSING_SCHEDULER = os.getenv("ENABLE_CLOSING_SCHEDULER", "true").lower() in {"1", "true", "yes", "on"}
+ENABLE_CLOSING_SCHEDULER = os.getenv("ENABLE_CLOSING_SCHEDULER", "false").lower() in {"1", "true", "yes", "on"}
 CLOSING_LOOKAHEAD_MIN = int(os.getenv("CLOSING_LOOKAHEAD_MIN", "5"))
 CLOSING_POLL_SECONDS = int(os.getenv("CLOSING_POLL_SECONDS", "45"))
 
